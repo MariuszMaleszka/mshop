@@ -70,7 +70,7 @@ Dostępna baza:
 Niedostępna baza: HTTP 503 i kod `SERVICE_UNAVAILABLE`.
 
 ## Uwierzytelnianie
-Express sprawdza access token tylko na trasach z middleware `requireAuth`. To middleware nie jest globalne. Hasło przyjmuje wyłącznie `POST /api/v1/internal/login`, wołane przez Nuxt. Publicznego wylogowania i rotacji CSRF sesji Express nie wystawia przeglądarce — tylko wewnętrzne trasy z peera BFF. Odświeżenie access tokenu dzieje się przy `POST /api/v1/internal/account-sessions/inspect` wewnątrz `inspectAndExtendAccountSession`, a nie jako osobna trasa. Rejestracja, OAuth i reset hasła nie są zaimplementowane. Strona przeglądarki `/login` woła Nuxt `POST /api/v1/auth/csrf` i `POST /api/v1/auth/login`. Panel woła Nuxt `POST /api/v1/auth/session/csrf` (bootstrap CSRF po reloadzie) oraz `POST /api/v1/auth/logout`.
+Express sprawdza access token tylko na trasach z middleware `requireAuth`. To middleware nie jest globalne. Hasło przyjmuje wyłącznie `POST /api/v1/internal/login`, wołane przez Nuxt. Publicznego wylogowania i rotacji CSRF sesji Express nie wystawia przeglądarce — tylko wewnętrzne trasy z peera BFF. Odświeżenie access tokenu dzieje się przy `POST /api/v1/internal/account-sessions/inspect` wewnątrz `inspectAndExtendAccountSession`, a nie jako osobna trasa. Rejestracja, OAuth i reset hasła nie są zaimplementowane. Strona przeglądarki `/login` woła Nuxt `POST /api/v1/auth/csrf` i `POST /api/v1/auth/login`. Panel woła Nuxt `GET /api/v1/auth/session` (gate sesji dla middleware), `POST /api/v1/auth/session/csrf` (bootstrap CSRF po reloadzie) oraz `POST /api/v1/auth/logout`.
 
 Szczegóły sesji są w `docs/AUTH-SESSION.md`. Poniższy kontrakt Bearer zostaje dla wywołań, które niosą nagłówek.
 
@@ -214,7 +214,23 @@ Body to wyłącznie `{ "sessionHash" }` jako 64 małe znaki hex. Brak pola, zły
 
 Po walidacji Express woła raz `inspectAndExtendAccountSession`. Gdy sesja jest `ready` i access token ma przyszły `exp`, idle jest przedłużane i odpowiedź to HTTP 200 z wyłącznie `status`, `userId`, `accessToken`, `refreshToken` oraz `keyVersion`. Gdy `exp` wygasł, ta sama funkcja woła `refreshAccountSession`: limiter, `beginAccountSessionRefresh`, `refreshSupabaseSession`, warunkowy `saveRefreshedSession` i ponowne przedłużenie idle. Sukces też daje HTTP 200 z tą samą piątką pól. Te tokeny zostają na granicy Nuxt–Express i nie wracają do przeglądarki. `not_found`, `expired`, `stale_pending`, `unknown`, `invalid` oraz wynikowy status `unavailable` dają HTTP 401 `{ "code": "invalid_session" }`. Młody `pending` daje HTTP 503 `{ "code": "session_pending" }` i nie przedłuża bezczynności. Przekroczony limit odświeżeń daje HTTP 429 `{ "code": "rate_limited" }` i nie zmienia wiersza na `pending`. Rzucony błąd techniczny `unavailable` daje HTTP 503 `{ "code": "service_unavailable" }`. Rzucony `rejected`, w tym brak albo zły `SESSION_TOKEN_KEY` po poprawnym skrócie, oraz inny nieoczekiwany błąd dają HTTP 500 `{ "code": "internal_error" }`. Trasa ustawia `Cache-Control: no-store` przed obsługą. Niepoprawny JSON łapie globalny parser i ta trasa nie dokłada wtedy własnego `no-store`.
 
-Nuxt czyta sesję funkcją `readAccountSession` i nie wystawia jej jako osobnej trasy przeglądarki. Brak albo odrzucone ciasteczko daje `invalid_session` bez wywołania Expressa. Odpowiedź 429 `rate_limited` mapuje na `rate_limited`; BFF zamówień oddaje wtedy HTTP 429 `RATE_LIMITED`.
+Nuxt czyta sesję funkcją `readAccountSession` (BFF zamówień oraz gate poniżej). Brak albo odrzucone ciasteczko daje `invalid_session` bez wywołania Expressa. Odpowiedź 429 `rate_limited` mapuje na `rate_limited`; BFF zamówień oddaje wtedy HTTP 429 `RATE_LIMITED`. Wynik `readAccountSession` jest cache'owany na obiekcie requestu HTTP, żeby jedno żądanie Nuxt nie dublowało inspect.
+
+## Gate sesji (Nuxt, bez tokenów)
+
+`GET /api/v1/auth/session` jest trasą serwera Nuxt. Przeglądarka i middleware panelu wołają własny host. Trasa ustawia `Cache-Control: no-store`, czyta cookie sesji przez `gateAccountSession` → `readAccountSession` i **nie** zwraca access/refresh tokenów ani `userId`. Nie ustawia ani nie czyści cookie sesji. Korzysta z tego samego inspect co BFF odczytu, więc przy ważnej sesji może przedłużyć idle albo odświeżyć access token po stronie Expressa — bez ujawnienia tokenów klientowi. Trasa **nie** sprawdza `Origin`/`Referer` (w przeciwieństwie do mutacji auth).
+
+Odpowiedzi:
+
+| HTTP | Body | Znaczenie |
+| --- | --- | --- |
+| 200 | `{ "code": "ready" }` | Sesja gotowa według inspect |
+| 401 | `{ "code": "invalid_session" }` | Brak / odrzucone cookie albo inspect: nieważna / wygasła sesja |
+| 429 | `{ "code": "rate_limited" }` | Limit odświeżeń inspect |
+| 503 | `{ "code": "session_pending" }` | Młody refresh `pending` |
+| 503 | `{ "code": "unavailable" }` | Awaria transportu, konfiguracji albo nieoczekiwany wynik inspect |
+
+Middleware `admin-session` przy 401 przekierowuje na `/login`; przy 429/503 i błędzie transportu nie traktuje użytkownika jako wylogowanego. Gate nie potwierdza roli `admin`.
 
 ## Rotacja CSRF sesji
 `POST /api/v1/auth/session/csrf` jest trasą serwera Nuxt. Przeglądarka woła własny host z `credentials: 'include'`. Nuxt sprawdza źródło jak przy bootstrapie logowania, czyta cookie sesji i woła `POST /api/v1/internal/account-sessions/csrf/rotate` ze skrótem sesji. Sukces zwraca wyłącznie `{ "csrfSecret" }` i `Cache-Control: no-store`. Brak albo złe cookie daje HTTP 401 `{ "code": "unauthorized" }` albo po Expressie `{ "code": "invalid_session" }`. Limit daje HTTP 429 `{ "code": "rate_limited" }`. Młody refresh `pending` mapuje na HTTP 503 `{ "code": "session_pending" }`. Złe źródło daje HTTP 403. Awaria transportu albo konfiguracji daje HTTP 503 `{ "code": "unavailable" }`. Trasa **nie** czyści cookie sesji.

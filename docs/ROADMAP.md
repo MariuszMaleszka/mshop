@@ -3,7 +3,7 @@
 Statusy: `TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE`.
 Nie oznaczaj zadania jako DONE bez spełnienia kryteriów akceptacji.
 
-**Stan na:** 28 listopada 2026 (Stage 9). Nie ma tu procentu ukończenia. Bieżący punkt wznowienia jest w `docs/PROJECT_HANDOFF.md`. Testy są w `docs/TESTING.md`.
+**Stan na:** 28 listopada 2026 (Stage 11). Nie ma tu procentu ukończenia. Bieżący punkt wznowienia jest w `docs/PROJECT_HANDOFF.md`. Testy są w `docs/TESTING.md`.
 
 ## Gdzie jest MVP
 
@@ -17,8 +17,8 @@ Status oznacza najwyższy poziom potwierdzony kodem i testami. „Przetestowane�
 | Koszyk gościa, konta i scalanie API | zaimplementowane i testowane | wywołanie `POST /api/v1/cart/merge` z Nuxt |
 | Checkout gotówkowy i sandbox P24 | zaimplementowane i testowane | produkcyjny checkout online zostaje wyłączony; zwrot i definitywna odmowa P24 nie istnieją |
 | Magazyn i rezerwacje | zaimplementowane częściowo | `NULL` blokuje zakup; online wygasa bez zużycia stanu; gotówkę zużywa tylko `mark-paid` |
-| Sesja konta | zaimplementowana częściowo | login, refresh, session CSRF, logout i race mock store są; brak race na PostgreSQL / E2E, middleware i `cart/merge` z Nuxt |
-| Panel zamówień | zaimplementowany częściowo | odczyt przez BFF jest; brak ochrony stron, CRUD i operacji gotówki z UI |
+| Sesja konta | zaimplementowana częściowo | login, refresh, session CSRF, logout, middleware UX panelu i race mock store są; brak race na PostgreSQL / E2E oraz `cart/merge` z Nuxt; auth nie jest produkcyjnie zamknięty |
+| Panel zamówień | zaimplementowany częściowo | odczyt przez BFF i middleware `admin-session` (UX) są; brak frontendowego RBAC, CRUD i operacji gotówki z UI |
 | Podatek i dokumenty sprzedaży | decyzja wymagana | `unknown` i `VAT_POLICY_NOT_CONFIRMED` blokują checkout |
 | Powiadomienia, dostawa, faktury, fiskalizacja | poza pierwszą wersją albo decyzja | patrz `docs/INTEGRATIONS.md` i sekcja 9 `docs/PROJECT_HANDOFF.md` |
 
@@ -32,14 +32,16 @@ Ukończone małe etapy sesji (nie wznawiać):
 - Stage 6 — aktualizacja dokumentacji login → session CSRF → logout: **DONE**
 - Stage 8 — testy wyścigu logout × refresh na mock store: **DONE**
 - Stage 9 — dokumentacja po Stage 8: **DONE**
+- Stage 10 — Nuxt middleware `admin-session` dla `/admin/*`: **DONE**
+- Stage 11 — dokumentacja po Stage 10: **DONE**
 
 Następny punkt wznowienia, każdy osobno i po zgodzie:
 
 1. Opcjonalnie: race logout × refresh na prawdziwym PostgreSQL i/lub osobny `inspect` po race (§7).
 2. Ewentualnie E2E ścieżki auth (gdy pojawi się runner).
-3. Dopiero potem decyzja o middleware stron (bez traktowania każdej gotowej sesji jako admin) oraz o wywołaniu `cart/merge` z Nuxt.
+3. Decyzja o wywołaniu `cart/merge` z Nuxt. Frontendowe RBAC pozostaje deferred (middleware UX nie zastępuje `requireAdmin`).
 
-Odłożone (deferred): race na PostgreSQL / `inspect` po race, E2E, middleware ochrony stron, frontendowe RBAC, `cart/merge` z `apps/web`.
+Odłożone (deferred): race na PostgreSQL / `inspect` po race, E2E, frontendowe RBAC, `cart/merge` z `apps/web`.
 
 Kryterium zamknięcia etapu: kryteria z właściwej fazy poniżej oraz testy z `docs/TESTING.md` dla zmienionego zachowania. Samo istnienie pliku albo trasy nie zamyka etapu.
 
@@ -97,7 +99,7 @@ Acceptance spełnione dla zastosowanych migracji:
 Jeszcze otwarte: seed demonstracyjny całego sklepu nie istnieje. Lokalny skrypt katalogu nie nadaje roli `admin`, nie zawiera sekretów i nie zastępuje tego seeda.
 
 ## Phase 3 — Authentication & authorization
-Konfiguracja środowiska API, obsługa błędów HTTP, pula PostgreSQL, weryfikacja JWT, rola `admin` oraz walidacja żądań Zod są ukończone. Sesja konta obejmuje login, CSRF challenge, stronę `/login`, odczyt z przedłużeniem idle, odświeżenie access tokenu przy inspect, rotację CSRF sesji oraz wylogowanie (BFF + UI). Szczegóły i to, czego jeszcze nie ma, są w `docs/AUTH-SESSION.md`. Middleware stron wymaga osobnej zgody.
+Konfiguracja środowiska API, obsługa błędów HTTP, pula PostgreSQL, weryfikacja JWT, rola `admin` oraz walidacja żądań Zod są ukończone. Sesja konta obejmuje login, CSRF challenge, stronę `/login`, odczyt z przedłużeniem idle, odświeżenie access tokenu przy inspect, rotację CSRF sesji, wylogowanie (BFF + UI) oraz middleware UX `admin-session` na stronach panelu. Szczegóły i to, czego jeszcze nie ma, są w `docs/AUTH-SESSION.md`. Cały system auth nie jest oznaczony jako produkcyjnie gotowy.
 
 - [x] Scentralizować konfigurację API i walidować zmienne środowiskowe przez Zod.
 - [x] Ujednolicić błędy HTTP, identyfikator żądania i logowanie bez sekretów.
@@ -111,13 +113,13 @@ Konfiguracja środowiska API, obsługa błędów HTTP, pula PostgreSQL, weryfika
 - [ ] Google OAuth.
 - [ ] Apple OAuth.
 - [ ] Odzyskiwanie hasła.
-- [ ] Middleware UI tylko jako wygoda. Nie zastępuje Expressa.
+- [x] Middleware UI `admin-session` tylko jako wygoda (Stage 10). Nie zastępuje Expressa; nie sprawdza roli admin.
 - [x] Weryfikacja JWT w Express.
 - [x] Sprawdzać rolę `admin` w `user_roles` przez `requireAdmin`. Brak wiersza oznacza klienta.
 - [x] Dodać walidację żądań Zod, `req.validated` i paginację `page`/`limit`.
 
 Acceptance:
-- logowanie i wylogowanie działają w kodzie i testach jednostkowych / Vitest; race logout × refresh pokryty mock store; brak E2E i race na PostgreSQL.
+- logowanie, wylogowanie i middleware UX panelu działają w kodzie i testach jednostkowych / Vitest; race logout × refresh pokryty mock store; brak E2E i race na PostgreSQL; auth nie jest produkcyjnie zamknięty.
 - token nie daje dostępu do cudzych danych.
 - klient nie może nadać sobie admina.
 
@@ -193,7 +195,7 @@ Acceptance:
 - [x] Szczegóły jednego zamówienia: `GET /api/v1/orders/:id` i strona `/orders/{id}`. Odczyt nie oznacza zamówienia jako opłaconego.
 - [x] Administracyjna lista zamówień: `GET /api/v1/admin/orders`. Odczyt z paginacją, filtrami i sortowaniem. Bez zmian danych.
 - [x] Szczegóły zamówienia w API: `GET /api/v1/admin/orders/:id`. Odczyt snapshotu, płatności, rezerwacji, historii i zdarzeń. Bez rozstrzygania płatności.
-- [x] Layout panelu oraz `/admin/orders` i `/admin/orders/:id` czytają przez Nuxt BFF. Express sprawdza Bearer i rolę. Strona `/login` istnieje. Layout admina bootstrappuje CSRF sesji; `AdminSidebar` ma wylogowanie. Nie ma middleware ochrony stron. Panel nie woła `mark-paid` ani `cancel`. Szczegóły pokazują skrót zamówienia, nie pełny dokument sprzedaży.
+- [x] Layout panelu oraz `/admin/orders` i `/admin/orders/:id` czytają przez Nuxt BFF. Express sprawdza Bearer i rolę. Strona `/login` istnieje. Layout admina bootstrappuje CSRF sesji; `AdminSidebar` ma wylogowanie. Middleware `admin-session` chroni nawigację (UX); nie zastępuje `requireAdmin`. Panel nie woła `mark-paid` ani `cancel`. Szczegóły pokazują skrót zamówienia, nie pełny dokument sprzedaży.
 - [ ] Zmiana statusu realizacji.
 - [ ] Historia statusów.
 - [ ] Lista klientów.

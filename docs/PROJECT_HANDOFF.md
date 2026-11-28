@@ -1,6 +1,6 @@
 # PROJECT HANDOFF – mshop
 
-**Stan na:** 28 listopada 2026 (Stage 9)
+**Stan na:** 28 listopada 2026 (Stage 11)
 
 **Cel pliku:** bezpieczne wznowienie pracy po przerwie bez czytania historii rozmów.
 
@@ -10,7 +10,7 @@
 
 ### Opis
 
-Monorepo jednego sklepu internetowego (`mshop`): katalog, koszyk gościa i konta, scalanie koszyków w API, checkout gotówkowy i sandboxowy checkout online (Przelewy24), odczyt zamówień klienta i administratora, sesja konta z logowaniem, rotacją CSRF po reloadzie, odświeżeniem access tokenu i wylogowaniem.
+Monorepo jednego sklepu internetowego (`mshop`): katalog, koszyk gościa i konta, scalanie koszyków w API, checkout gotówkowy i sandboxowy checkout online (Przelewy24), odczyt zamówień klienta i administratora, sesja konta z logowaniem, rotacją CSRF po reloadzie, odświeżeniem access tokenu, wylogowaniem oraz middleware nawigacyjnym panelu.
 
 ### Stos
 
@@ -28,7 +28,7 @@ Wymagane: Node.js `>=22.22.3`, pnpm `10.34.9`.
 
 ### Architektura
 
-- `apps/web` — UI i BFF Nuxt (CSRF challenge, login, session CSRF, logout, inspect sesji, admin orders).
+- `apps/web` — UI i BFF Nuxt (CSRF challenge, login, session CSRF, logout, gate sesji, inspect sesji, admin orders, middleware `admin-session`).
 - `apps/api` — logika biznesowa, PostgreSQL (`pg`), JWT, role, płatności, logout i rotacja CSRF sesji.
 - `packages/shared` — schematy Zod i stałe, bez logiki biznesowej.
 - `supabase/` — migracje SQL, seed, `config.toml`.
@@ -41,14 +41,13 @@ Express jest właścicielem logiki. Frontend nie zapisuje zamówień, płatnośc
 - Katalog publiczny, koszyk gościa i konta, `POST /api/v1/cart/merge` w API.
 - Checkout gotówkowy; sandboxowy checkout online P24; webhook `transaction/verify`; worker wygaszania rezerwacji online (15 min).
 - Odczyt zamówienia klienta; lista i szczegóły admin w Express + BFF Nuxt.
-- Sesja konta: CSRF challenge, login, strona `/login`, inspect z przedłużeniem idle, odświeżenie access tokenu (Stage 3F.1 i 3F.2), **rotacja CSRF sesji** (BFF + layout admina), **logout** (Express + Nuxt BFF + UI w `AdminSidebar`).
-- Testy Nuxt: `/admin/orders`, `/admin/orders/:id`, `/login`, layout session CSRF, sidebar logout.
+- Sesja konta: CSRF challenge, login, strona `/login`, inspect z przedłużeniem idle, odświeżenie access tokenu (Stage 3F.1 i 3F.2), **rotacja CSRF sesji** (BFF + layout admina), **logout** (Express + Nuxt BFF + UI w `AdminSidebar`), **middleware `admin-session`** (Stage 10) na stronach panelu.
+- Testy Nuxt: `/admin/orders`, `/admin/orders/:id`, `/login`, layout session CSRF, sidebar logout, middleware `admin-session`.
 
 ### Częściowe / niezrealizowane
 
 - **Wyścig logout × refresh** — podstawowe kolejności pokryte mock store (Stage 8); deferred: PostgreSQL, osobny `inspect` po race, E2E (sekcja 7 `AUTH-SESSION.md`).
-- **Middleware** ochrony stron Nuxt — brak.
-- **Frontendowe RBAC** — brak (rola tylko w Express `requireAdmin`).
+- **Frontendowe RBAC** — brak (rola tylko w Express `requireAdmin`; middleware panelu nie sprawdza roli).
 - **`cart/merge` z Nuxt** — API jest; front nie woła.
 - Produkcyjny checkout online — wyłączony.
 - Zwrot płatności, dokumenty sprzedaży, powiadomienia, dostawa, faktury, fiskalizacja — poza MVP albo decyzja.
@@ -83,6 +82,14 @@ Szczegóły: `docs/AUTH-SESSION.md`. Trasy: `docs/API.md`.
 - Brak retry starego refresh tokenu; spóźnione odpowiedzi nie nadpisują nowszej generacji.
 - Access uznawany za ważny wyłącznie na podstawie poprawnego JWT i `exp` (obecna implementacja).
 
+### Middleware panelu (`admin-session`)
+
+1. Strony `/admin/*` z `definePageMeta({ middleware: 'admin-session' })`.
+2. `runAdminSessionGate(useRequestFetch())` → Nuxt `GET /api/v1/auth/session` → `gateAccountSession` → `readAccountSession` / inspect.
+3. Odpowiedź tylko stan (`{ code: 'ready' }` itd.) — bez tokenów.
+4. 401 → `/login`; 429/503/transport → bez fałszywego wylogowania.
+5. Cache inspect na jednym requestcie HTTP. Middleware = UX; **nie** RBAC.
+
 ### Logout
 
 1. UI: „Wyloguj” w `AdminSidebar` → `submitAccountLogout` z aktualnym CSRF.
@@ -97,7 +104,8 @@ Admin orders: Nuxt czyta cookie → inspect → Bearer do Express. Przeglądarka
 
 ### Ograniczenia
 
-- Middleware stron i frontendowe RBAC — deferred.
+- Middleware `admin-session` nie potwierdza roli admin i nie zastępuje `requireAdmin`.
+- Frontendowe RBAC — deferred.
 - `cart/merge` z frontu — deferred.
 - Race logout × refresh na prawdziwym PostgreSQL, osobny `inspect` po race oraz E2E — deferred (mock store jest).
 - Multi-tab: rotacja CSRF w jednej karcie unieważnia sekret w innych; brak synchronizacji między kartami.
@@ -128,7 +136,7 @@ Nierozstrzygnięte (nie oznaczać jako rozwiązane): status podatkowy sprzedawcy
 5. Testy: `pnpm test` (workspace), `pnpm --filter @shop/api test`, `pnpm --filter @shop/web test`, `pnpm --filter @shop/web test:nuxt`.
 6. Lint / build: `pnpm lint`, `pnpm format:check`, `pnpm build`.
 
-Wymagane do logowania, refresh, rotacji CSRF i logoutu (wartości lokalne, nie w repo):
+Wymagane do logowania, refresh, rotacji CSRF, gate sesji i logoutu (wartości lokalne, nie w repo):
 
 - `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_ANON_KEY` (login, refresh Auth, revoke przy logout)
 - `SESSION_TOKEN_KEY`, `RATE_LIMIT_HMAC_KEY` (32 bajty base64)
@@ -138,7 +146,7 @@ Wymagane do logowania, refresh, rotacji CSRF i logoutu (wartości lokalne, nie w
 
 Nie ujawniaj ani nie commituj prawdziwych sekretów.
 
-Ostatnie lokalne liczby (Stage 8, 28 listopada 2026): API **362 pass / 65 skipped**; logout+refresh **27**; +rotate+supabase-logout **44**. Wcześniej Stage 6: Web Node **131**, Nuxt **32**. Szczegóły: `docs/TESTING.md`.
+Ostatnie lokalne liczby (Stage 10, 28 listopada 2026): Web Node **139 pass**; Nuxt Vitest (middleware + powiązane) **38 pass**. Wcześniej Stage 8: API **362 pass / 65 skipped**. Szczegóły: `docs/TESTING.md`.
 
 ## E. Bezpieczeństwo i produkcja — blokery
 
@@ -148,7 +156,7 @@ Ostatnie lokalne liczby (Stage 8, 28 listopada 2026): API **362 pass / 65 skippe
 - Ograniczone uprawnienia użytkownika DB zamiast uprzywilejowanego `pg`.
 - Nierozstrzygnięte kwestie podatkowe i dokumenty sprzedaży.
 - Produkcyjny checkout online wyłączony; stany P24 nierozstrzygnięte wymagają `docs/P24_RECONCILIATION.md`.
-- Brak middleware stron i E2E; race logout × refresh bez PostgreSQL / bez osobnego `inspect` po race.
+- Brak E2E; race logout × refresh bez PostgreSQL / bez osobnego `inspect` po race; middleware panelu nie zastępuje `requireAdmin`.
 - CSP nie jest egzekwowane (`nuxt.config.js` bez CSP).
 
 ## F. Jak wznowić pracę po przerwie
@@ -166,15 +174,16 @@ Ostatnie lokalne liczby (Stage 8, 28 listopada 2026): API **362 pass / 65 skippe
 - `apps/api/src/account-session/` — zwłaszcza `inspect-and-extend-account-session.js`, `refresh-account-session.js`, `logout-account-session.js`, `rotate-account-session-csrf.js`, `repository.js`
 - `apps/api/src/auth/supabase-refresh.js`, `supabase-password-auth.js`, `supabase-logout.js`
 - `apps/web/app/pages/login.vue`, `apps/web/app/layouts/admin.vue`, `apps/web/app/components/admin/AdminSidebar.vue`
-- `apps/web/app/modules/account-login/` (`bff.js`, `ensure-session-csrf.js`, `csrf-memory.js`)
-- `apps/web/server/utils/read-account-session.js`, `account-logout.js`, `account-session-csrf.js`, `admin-orders-bff.js`
-- Testy: `apps/api/test/refresh-account-session.test.js`, `logout-account-session.test.js`, `rotate-account-session-csrf.test.js`, `apps/web/test/nuxt/admin-*-*.test.js`
+- `apps/web/app/middleware/admin-session.js`, `apps/web/app/modules/account-login/` (`bff.js`, `ensure-session-csrf.js`, `csrf-memory.js`, `session-gate.js`)
+- `apps/web/server/utils/read-account-session.js`, `account-session-gate.js`, `account-logout.js`, `account-session-csrf.js`, `admin-orders-bff.js`
+- `apps/web/server/api/v1/auth/session.get.js`
+- Testy: `apps/api/test/refresh-account-session.test.js`, `logout-account-session.test.js`, `rotate-account-session-csrf.test.js`, `apps/web/test/account-session-gate.test.js`, `session-gate-route.test.js`, `apps/web/test/nuxt/admin-*-*.test.js`
 
 ### Pierwszy następny etap
 
 1. Opcjonalnie: race logout × refresh na prawdziwym PostgreSQL i/lub osobny `inspect` po obu operacjach (sekcja 7 `AUTH-SESSION.md`).
 2. Ewentualnie E2E ścieżki login → panel → logout (gdy zespół doda runner).
-3. Dopiero potem decyzja o middleware stron (bez traktowania każdej gotowej sesji jako admin) oraz o wywołaniu `cart/merge` z Nuxt.
+3. Decyzja o wywołaniu `cart/merge` z Nuxt (middleware UX panelu jest już zrobione; frontendowe RBAC nadal deferred).
 
 ### Czego nie zmieniać bez ponownego audytu / zgody
 
@@ -188,7 +197,7 @@ Ostatnie lokalne liczby (Stage 8, 28 listopada 2026): API **362 pass / 65 skippe
 ### Decyzje wymagające użytkownika
 
 - Czy i kiedy race na PostgreSQL / `inspect` po race oraz E2E.
-- Czy i kiedy middleware stron oraz `cart/merge` z frontu.
+- Czy i kiedy `cart/merge` z frontu oraz ewentualne frontendowe RBAC (poza obecnym middleware UX).
 - Hosting, proxy, `BFF_TRUSTED_PEERS`, produkcyjne sekrety.
 - Potwierdzenie księgowe VAT i dokumentów sprzedaży.
 - Włączenie produkcyjnego checkoutu online (osobna zgoda).

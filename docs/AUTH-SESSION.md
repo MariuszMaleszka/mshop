@@ -1,8 +1,8 @@
 # Sesja konta, BFF i ochrona logowania
 
-**Stan na:** 28 listopada 2026 (Stage 9).
+**Stan na:** 28 listopada 2026 (Stage 11).
 
-Ten dokument jest jedyną szczegółową specyfikacją sesji. Tabele `account_sessions`, `login_challenges` i `auth_attempt_counters`, szyfrowanie AES-256-GCM oraz limiter PostgreSQL są w repozytorium. Działają bootstrap CSRF przed hasłem, strona `/login`, logowanie hasłem, zapis sesji, odczyt sesji z przedłużeniem bezczynności, odświeżenie access tokenu podczas inspect, rotacja CSRF sesji po reloadzie, wylogowanie (Express + Nuxt BFF + UI w panelu) oraz odczyt zamówień administratora przez Nuxt BFF. Middleware ochrony stron Nuxt nadal nie jest zaimplementowane. Kontrakt `requireAuth` i `requireAdmin` zostaje. Checkout i Przelewy24 są poza zakresem.
+Ten dokument jest jedyną szczegółową specyfikacją sesji. Tabele `account_sessions`, `login_challenges` i `auth_attempt_counters`, szyfrowanie AES-256-GCM oraz limiter PostgreSQL są w repozytorium. Działają bootstrap CSRF przed hasłem, strona `/login`, logowanie hasłem, zapis sesji, odczyt sesji z przedłużeniem bezczynności, odświeżenie access tokenu podczas inspect, rotacja CSRF sesji po reloadzie, wylogowanie (Express + Nuxt BFF + UI w panelu), odczyt zamówień administratora przez Nuxt BFF oraz Nuxt middleware `admin-session` na stronach panelu (ochrona nawigacyjna / UX). Middleware nie implementuje RBAC i nie zastępuje `requireAdmin`. Kontrakt `requireAuth` i `requireAdmin` zostaje. Checkout i Przelewy24 są poza zakresem.
 
 Supabase Auth zostaje źródłem tożsamości. Administrator nie dostaje osobnego konta. Rola jest czytana z `public.user_roles` przy każdym żądaniu Expressa. Przeglądarka nie zapisuje access tokenu ani refresh tokenu w `localStorage` ani `sessionStorage`. Proces Nuxt i proces Express nie trzymają sesji użytkowników w zmiennych globalnych.
 
@@ -14,9 +14,35 @@ Po przeładowaniu strony pamięć modułu jest pusta. Layout panelu (`apps/web/a
 
 Wylogowanie: przycisk w `AdminSidebar` woła `submitAccountLogout` → `POST /api/v1/auth/logout` (Nuxt) → `POST /api/v1/internal/account-sessions/logout` (Express). Wymaga aktualnego `X-CSRF-Token`. Po sukcesie UI przekierowuje na `/login`. Błędy nie udają sukcesu i nie przekierowują.
 
-`useApi()` sam nie dokłada Bearer i nadal woła publiczne `apiBase` dla katalogu, koszyka, checkoutu, sesji gościa i odczytu zamówienia klienta. Lista i szczegóły w `/admin/orders` nie używają `useApi()`. Po `onMounted` wołają ten sam host Nuxt: `GET /api/v1/admin/orders` i `GET /api/v1/admin/orders/:id`. Serwer Nuxt czyta ciasteczko sesji przez `readAccountSession()`, woła `POST /api/v1/internal/account-sessions/inspect` i do Expressa wysyła jedno `GET` z `Authorization: Bearer` wziętym z wyniku inspect. Przeglądarka tego nagłówka nie wysyła. Inspect woła `inspectAndExtendAccountSession`: przy ważnym JWT przedłuża idle, a przy wygasłym `exp` uruchamia `refreshAccountSession` przed zwrotem tokenów. Brak sesji daje 401. Sesja bez wiersza `admin` daje 403 z Expressa. Limit odświeżeń daje 429 `rate_limited`. Nuxt nie sprawdza roli. Nie ma middleware stron, więc szablon panelu jest widoczny przed odpowiedzią JSON. SSR tych stron renderuje stan ładowania, bo pobranie jest tylko w `onMounted`. Po sukcesie logowania strona przechodzi na `/` i nie wnioskuje roli z sesji.
+`useApi()` sam nie dokłada Bearer i nadal woła publiczne `apiBase` dla katalogu, koszyka, checkoutu, sesji gościa i odczytu zamówienia klienta. Lista i szczegóły w `/admin/orders` nie używają `useApi()`. Po `onMounted` wołają ten sam host Nuxt: `GET /api/v1/admin/orders` i `GET /api/v1/admin/orders/:id`. Serwer Nuxt czyta ciasteczko sesji przez `readAccountSession()`, woła `POST /api/v1/internal/account-sessions/inspect` i do Expressa wysyła jedno `GET` z `Authorization: Bearer` wziętym z wyniku inspect. Przeglądarka tego nagłówka nie wysyła. Inspect woła `inspectAndExtendAccountSession`: przy ważnym JWT przedłuża idle, a przy wygasłym `exp` uruchamia `refreshAccountSession` przed zwrotem tokenów. Brak sesji daje 401. Sesja bez wiersza `admin` daje 403 z Expressa. Limit odświeżeń daje 429 `rate_limited`. Nuxt nie sprawdza roli. Strony panelu mają middleware `admin-session` (sekcja 1a): przy braku albo nieważnej sesji przekierowuje na `/login`; przy awarii BFF / 503 nie udaje wylogowania. Middleware nie potwierdza roli `admin` — dane i operacje nadal chroni Express `requireAdmin`. SSR odczytu zamówień nadal renderuje stan ładowania, bo pobranie listy/szczegółów jest tylko w `onMounted`. Po sukcesie logowania strona przechodzi na `/` i nie wnioskuje roli z sesji.
 
 Gość zostaje przy `shop_guest_session`. To nie jest sesja konta.
+
+### 1a. Middleware `admin-session` (ochrona nawigacyjna)
+
+Strony panelu (`/admin/orders`, `/admin/orders/:id`) ustawiają w `definePageMeta` named middleware `admin-session` (`apps/web/app/middleware/admin-session.js`). Publiczne strony sklepu i `/login` tego middleware nie uruchamiają.
+
+Przepływ:
+
+1. `runAdminSessionGate(useRequestFetch())` (`apps/web/app/modules/account-login/session-gate.js`).
+2. `useRequestFetch` woła Nuxt `GET /api/v1/auth/session` z cookie żądania (SSR przekazuje cookie; nawigacja klientowa też używa tej samej trasy).
+3. Handler `session.get.js` → `gateAccountSession` → istniejący `readAccountSession` / Express inspect.
+4. Odpowiedź przeglądarce zawiera wyłącznie stan, np. `{ "code": "ready" }` — bez access/refresh tokenów, bez `userId`, bez sekretów.
+5. `readAccountSession` trzyma wynik inspect w cache ograniczonym do **jednego obiektu requestu** (`Symbol` na `req`), żeby równoległe odczyty w tym samym żądaniu nie dublowały inspect.
+
+Zachowanie middleware:
+
+- HTTP **401** (brak cookie, nieważna lub wygasła sesja według gate) → `navigateTo('/login')`.
+- HTTP **200** `ready` → przejście do strony panelu.
+- HTTP **429**, **503**, błąd transportu / brak statusu → **brak** przekierowania na `/login`; strona może pokazać własny błąd. Niedostępność BFF nie jest traktowana jako wylogowanie.
+
+Ograniczenia (bezwzględne):
+
+- Middleware jest wyłącznie ochroną nawigacyjną / UX.
+- **Nie** implementuje RBAC i **nie** potwierdza roli administratora.
+- Express `requireAdmin` nadal egzekwuje uprawnienia przy każdym chronionym API.
+- Bezpośrednie wywołanie chronionego API bez uprawnień musi być odrzucone przez backend niezależnie od middleware.
+- Gotowa sesja konta bez wiersza `admin` może przejść gate (cookie ważne) i nadal dostać 403 z Expressa przy odczycie danych.
 
 Katalog publiczny zwraca pola tekstowe kategorii i produktu. Nie zwraca adresu zdjęcia. Szablony sklepu i panelu nie mają elementu `img`. Fonty Poppins i PrimeIcons są importowane w `apps/web/nuxt.config.js` z pakietów, nie z CDN. `nuxt.config.js` nie ustawia CSP, nonce ani `features.inlineStyles`.
 
@@ -28,7 +54,7 @@ Jedno konto ma jeden mechanizm uwierzytelnienia: sesję BFF. Uprawnienie jest os
 | --- | --- | --- | --- |
 | Niezalogowany klient | Dalej `shop_guest_session` wprost do Expressa | Bez zmian | Bez zmian, dopóki osobna decyzja nie ruszy koszyka gościa |
 | Zalogowany klient | Ta sama sesja konta co administrator | Trasy konta nadal wymagają Bearer wprost do Expressa. Storefront ich tak nie woła | Te same trasy przechodzą przez Nuxt. Express dalej dostaje Bearer od serwera Nuxt |
-| Administrator | Ta sama sesja konta. Brak wiersza `admin` daje 403 | Strona `/login`, CSRF challenge, logowanie, rotacja CSRF sesji w layoucie admina, wylogowanie z sidebara oraz odświeżenie access tokenu przy inspect są zaimplementowane. Odczyt listy i szczegółów zamówień idzie przez Nuxt. Middleware stron nie ma | `mark-paid` i `cancel`, gdy panel ma je wołać. Middleware stron nie zastępuje `requireAdmin` |
+| Administrator | Ta sama sesja konta. Brak wiersza `admin` daje 403 | Strona `/login`, CSRF challenge, logowanie, rotacja CSRF sesji w layoucie admina, wylogowanie z sidebara, odświeżenie access tokenu przy inspect oraz middleware `admin-session` (UX) są zaimplementowane. Odczyt listy i szczegółów zamówień idzie przez Nuxt. Middleware nie sprawdza roli | `mark-paid` i `cancel`, gdy panel ma je wołać. Middleware stron nie zastępuje `requireAdmin` |
 
 Jedna przeglądarka ma jedno ciasteczko sesji konta. Logowanie w tej przeglądarce unieważnia poprzedni wiersz wskazany przez dotychczasowe ciasteczko i wydaje nowy identyfikator. Inne urządzenia mogą mieć własne wiersze. Nie powstaje drugie ciasteczko „administratora”.
 
@@ -329,7 +355,7 @@ Moduł `nuxt-security` jest w katalogu Nuxt i obsługuje nonce, ale jego domyśl
 2. Zrobione: limiter w Expressie, test awarii bazy i weryfikacja wewnętrznego wywołania. Podrobiony `X-Forwarded-For` i peer spoza listy są odrzucane. Adres do limitera przekazują bootstrap CSRF i logowanie.
 3. Zrobione: bootstrap CSRF, strona `/login` i logowanie hasłem, oba za limiterem. Nuxt ustawia ciasteczko sesji.
 4. Zrobione: rozpoznanie sesji, przedłużenie bezczynności i odświeżenie access tokenu przy odczycie. `POST /api/v1/internal/account-sessions/inspect` woła `inspectAndExtendAccountSession`. Młody `pending` daje 503 `session_pending` i nie przedłuża sesji. Gotowa sesja z ważnym `exp` dostaje nowe `idle_expires_at` w granicach 30 minut i 12 godzin. Wygasły `exp` uruchamia `refreshAccountSession` ze stanem `pending`, nowym `refresh_generation` i warunkowym `saveRefreshedSession`. `refresh_started_at` w przyszłości jest stanem `invalid`, nie młodym `pending`. Limit odświeżeń daje 429 `rate_limited`.
-5. Zrobione dla odczytu: `/admin/orders` i `/admin/orders/:id` idą przez Nuxt BFF. Express nadal sprawdza Bearer, `requireAuth` i `requireAdmin`. Middleware stron nie jest zrobione.
+5. Zrobione dla odczytu: `/admin/orders` i `/admin/orders/:id` idą przez Nuxt BFF. Express nadal sprawdza Bearer, `requireAuth` i `requireAdmin`. Zrobione: middleware `admin-session` (sekcja 1a) — wyłącznie UX; nie zastępuje `requireAdmin`.
 6. Zrobione: wylogowanie według sekcji 8 (Express `DELETE ... RETURNING`, best-effort revoke, Nuxt BFF, UI w `AdminSidebar`). Zrobione: rotacja CSRF sesji i bootstrap w layoucie admina (sekcja 13). Zrobione częściowo: testy wyścigu logout × refresh z sekcji 7 na mock store (Stage 8). Do zrobienia osobno: race na prawdziwym PostgreSQL, osobny `inspect` po race oraz E2E przeglądarkowe.
 7. Do zrobienia: CSP Report-Only i przegląd naruszeń.
 8. Do zrobienia: przeniesienie tras konta klienta na tę samą sesję. Bez drugiego ciasteczka.

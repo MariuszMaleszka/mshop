@@ -1,6 +1,6 @@
 # Testy
 
-**Stan na:** 28 listopada 2026 (aktualizacja Stage 9 po Stage 8).
+**Stan na:** 28 listopada 2026 (aktualizacja Stage 11 po Stage 10).
 
 Ten plik opisuje to, co da się uruchomić z repozytorium. Nie nadaje statusu „przetestowane produkcyjnie”.
 
@@ -21,15 +21,20 @@ Playwright, jsdom i testy przeglądarkowe nie są zależnościami. Nie ma testó
 
 ## Ostatnie raportowane liczby
 
-Z lokalnego uruchomienia Stage 8 (testy wyścigu logout × refresh, 28 listopada 2026):
+Z lokalnego uruchomienia Stage 10 (middleware `admin-session` + gate, 28 listopada 2026):
+
+| Zestaw | Wynik |
+| --- | --- |
+| Web Node (`@shop/web` `pnpm test`) | 139 pass |
+| Nuxt Vitest (middleware, orders, detail, layout CSRF, login, sidebar) | 38 pass |
+
+Wcześniejszy pomiar Stage 8 (API):
 
 | Zestaw | Wynik |
 | --- | --- |
 | logout + refresh (`logout-account-session` + `refresh-account-session`) | 27 pass |
 | + rotate CSRF + `supabase-logout` | 44 pass |
 | API (`@shop/api` `pnpm test`) | 362 pass, 65 skipped |
-
-Wcześniejszy pomiar Stage 6 (web, bez ponownego uruchomienia w Stage 8/9): Web Node **131**, Nuxt **32**.
 
 Traktuj te liczby jako wynik konkretnego lokalnego uruchomienia, nie jako trwałą gwarancję. Pliki `*.integration.test.js` w API mogą być pomijane, gdy lokalny PostgreSQL nie jest dostępny.
 
@@ -48,8 +53,10 @@ Pokryte obszary, bez listy każdego pliku:
 - wyścig logout × refresh na **mock store** (`logout-account-session.test.js`): logout w trakcie `pending` + spóźniony save (`rowCount: 0`), brak tokenów w wyniku, nieskuteczne `unknown` po usunięciu wiersza, wariant >15 s + logout, kolejność refresh save → logout, brak INSERT;
 - rotacja CSRF sesji (Express + Nuxt BFF), single-flight ensure po stronie klienta, bootstrap w layoucie admina;
 - wylogowanie (Express `DELETE ... RETURNING`, best-effort revoke, Nuxt BFF, polityka 403/503 cookie, klient `submitAccountLogout`, UI sidebara);
+- gate sesji Nuxt (`gateAccountSession`, `GET /api/v1/auth/session`): `ready` bez tokenów, brak cookie → 401, mapowanie 429/503/transport, cache inspect na jednym requestcie, decyzja middleware 401→login / 503→allow;
 - odczyt administracyjny Expressa oraz BFF Nuxt, w tym izolacja dwóch równoległych sesji i mapowanie 429 `rate_limited`;
-- mapowanie statusów widoku zamówień oraz zachowanie stron `/admin/orders` i `/admin/orders/:id` w Vitest.
+- mapowanie statusów widoku zamówień oraz zachowanie stron `/admin/orders` i `/admin/orders/:id` w Vitest;
+- middleware `admin-session` w Vitest (wywołanie middleware z mockiem `useRequestFetch`): 401→`/login`, ready allow, 503/transport bez redirectu, brak gate na `/login`.
 
 Test integracyjny logowania bywa wrażliwy na zderzenie losowego adresu w oknie 15 minut. Jedno powtórzenie nie jest dowodem błędu produktu. Nie zmieniaj tego testu przy okazji innego zadania.
 
@@ -61,20 +68,25 @@ Testy Nuxt są w `apps/web/test/nuxt/`:
 - `admin-order-detail-page.test.js` — prawdziwa `orders/[id].vue`: ładowanie, sukces, 401/403/404/503, zły UUID bez wywołania BFF;
 - `login-page.test.js` — prawdziwa `login.vue`: CSRF po mount, sukces i redirect, 401/403/429/503, awaria CSRF, blokada podwójnego submit, brak Bearer i sekretów w DOM/stanie komponentu;
 - `admin-layout-session-csrf.test.js` — layout admina: bootstrap CSRF tylko po client mount, brak rotacji przy reuse sekretu, single-flight, błąd bez czyszczenia cookie i bez logoutu, brak bootstrapu w layoucie sklepu;
-- `admin-sidebar-logout.test.js` — `AdminSidebar`: klik wylogowania, blokada przycisku, brak równoległych requestów, redirect `/login` po sukcesie, 403/503 bez redirectu, brak requestu bez CSRF, wyjście ze stanu loading po błędzie.
+- `admin-sidebar-logout.test.js` — `AdminSidebar`: klik wylogowania, blokada przycisku, brak równoległych requestów, redirect `/login` po sukcesie, 403/503 bez redirectu, brak requestu bez CSRF, wyjście ze stanu loading po błędzie;
+- `admin-session-middleware.test.js` — middleware `admin-session`: 401→`/login`, ready allow + montaż strony zamówień, 503 i transport bez redirectu, mount `/login` bez wywołania gate.
 
-`fetch` jest zastępowany lokalnie. Express nie jest potrzebny.
+Powiązane `node:test` (web): `account-session-gate.test.js`, `session-gate-route.test.js`, `read-account-session.test.js`.
+
+`fetch` / `useRequestFetch` jest zastępowany lokalnie. Express nie jest potrzebny.
 
 Te testy nie sprawdzają:
 
-- HTML z SSR dokumentu `/admin/orders` ani jego `Cache-Control`;
+- pełnego SSR dokumentu HTML `/admin/orders` ani jego `Cache-Control` w prawdziwym żądaniu HTTP;
+- nawigacji klientowej przez router Nuxt w prawdziwej przeglądarce (middleware jest wołane w teście bezpośrednio z mockiem fetch);
 - E2E w prawdziwej przeglądarce;
+- roli administratora po stronie frontendu (middleware nie jest testem RBAC);
 - wyścigu logout × refresh (ten scenariusz jest w `node:test` API na mock store, nie w Vitest).
 
 ## Luki przed uznaniem ścieżki za zamkniętą
 
 - E2E: gość, checkout gotówkowy, logowanie, odczyt panelu, wylogowanie, odmowa klienta bez roli `admin`.
 - Wyścig logout × refresh na prawdziwym PostgreSQL oraz osobny `inspect` po obu operacjach (podstawowe kolejności są już na mock store — `docs/AUTH-SESSION.md` §7).
-- Middleware ochrony stron i frontendowe RBAC.
+- Frontendowe RBAC (middleware `admin-session` jest wyłącznie UX; Express `requireAdmin` pozostaje źródłem prawdy).
 - Wywołanie `POST /api/v1/cart/merge` z Nuxt po zalogowaniu.
 - Testy produkcyjnego Przelewy24. Sandbox nie jest dowodem produkcji. Produkcyjny checkout online pozostaje wyłączony.

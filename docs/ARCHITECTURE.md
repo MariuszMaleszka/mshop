@@ -8,7 +8,7 @@ MVP nie jest marketplace'em ani systemem SaaS multi-tenant.
 ## 2. Komponenty
 
 ### `apps/web` — Nuxt 4
-Aplikacja jest w JavaScript, bez TypeScriptu w kodzie źródłowym. Storefront ma katalog, koszyk gościa, formularz checkoutu gotówkowego, stronę odczytu jednego zamówienia oraz stronę logowania `/login`. Formularz wysyła wyłącznie `paymentMethod = cash`. Nie pokazuje płatności online jako działającej opcji i nie ma strony powrotu z Przelewy24. Nie ma profilu klienta, rejestracji ani resetu hasła. Panel ma layout `admin` oraz odczyt `/admin/orders` i `/admin/orders/:id` przez BFF Nuxt.
+Aplikacja jest w JavaScript, bez TypeScriptu w kodzie źródłowym. Storefront ma katalog, koszyk gościa, formularz checkoutu gotówkowego, stronę odczytu jednego zamówienia oraz stronę logowania `/login`. Formularz wysyła wyłącznie `paymentMethod = cash`. Nie pokazuje płatności online jako działającej opcji i nie ma strony powrotu z Przelewy24. Nie ma profilu klienta, rejestracji ani resetu hasła. Panel ma layout `admin`, odczyt `/admin/orders` i `/admin/orders/:id` przez BFF Nuxt, wylogowanie w sidebarze oraz middleware nawigacyjne `admin-session` (UX; nie zastępuje `requireAdmin`).
 
 - publiczny katalog;
 - koszyk gościa i przejście do checkoutu gotówkowego;
@@ -85,7 +85,7 @@ shop/
 
 ## 5. Moduły domenowe backendu
 
-Poniższy podział jest docelowy. Zaimplementowany jest publiczny odczyt katalogu, koszyk gościa, koszyk konta, jawne scalenie koszyków, checkout gotówkowy, sandboxowy checkout online, odczyt jednego zamówienia, strona `/login` oraz administracyjne odczyty i operacje gotówki. Produkcyjny checkout online pozostaje wyłączony. Lista zamówień klienta i powiadomienia nie są jeszcze zaimplementowane. Panel ma layout `admin` oraz strony `/admin/orders` i `/admin/orders/:id`. Obie tylko czytają przez BFF Nuxt, po `onMounted`. Nie ma middleware, które chowa layout przed odpowiedzią. Pozostałe moduły panelu nie mają stron. Trasy administracyjne Expressa to `GET /api/v1/admin/orders`, `GET /api/v1/admin/orders/:id`, `POST /api/v1/admin/orders/:id/mark-paid` i `POST /api/v1/admin/orders/:id/cancel`.
+Poniższy podział jest docelowy. Zaimplementowany jest publiczny odczyt katalogu, koszyk gościa, koszyk konta, jawne scalenie koszyków, checkout gotówkowy, sandboxowy checkout online, odczyt jednego zamówienia, strona `/login` oraz administracyjne odczyty i operacje gotówki. Produkcyjny checkout online pozostaje wyłączony. Lista zamówień klienta i powiadomienia nie są jeszcze zaimplementowane. Panel ma layout `admin` oraz strony `/admin/orders` i `/admin/orders/:id` z middleware `admin-session`. Odczyt danych idzie przez BFF Nuxt po `onMounted`. Middleware sprawdza sesję (UX) przed wejściem na stronę; nie sprawdza roli admin. Pozostałe moduły panelu nie mają stron. Trasy administracyjne Expressa to `GET /api/v1/admin/orders`, `GET /api/v1/admin/orders/:id`, `POST /api/v1/admin/orders/:id/mark-paid` i `POST /api/v1/admin/orders/:id/cancel`.
 
 - `auth`: weryfikacja tożsamości i kontekst użytkownika; bez implementowania własnego systemu haseł.
 - `customers`: profile, typ klienta, adresy.
@@ -117,7 +117,7 @@ Nie twórz pustych plików ani warstw bez uzasadnienia.
 - Shared: schematy/stałe współdzielone, bez dostępu do bazy i sekretów.
 
 ## 7. Panel administracyjny
-Panel jest częścią aplikacji Nuxt i ma layout `admin`, osobny od layoutu sklepu. Działają `/admin/orders` i odczyt `/admin/orders/:id`. Pozostałe trasy poniżej nie mają stron. Middleware Nuxt nie zastępuje `requireAdmin`. Logowanie administratora nie jest podłączone. Stron nie mają:
+Panel jest częścią aplikacji Nuxt i ma layout `admin`, osobny od layoutu sklepu. Działają `/admin/orders` i odczyt `/admin/orders/:id`. Pozostałe trasy poniżej nie mają stron:
 - `/admin`
 - `/admin/products`
 - `/admin/categories`
@@ -125,7 +125,13 @@ Panel jest częścią aplikacji Nuxt i ma layout `admin`, osobny od layoutu skle
 - `/admin/payments`
 - `/admin/settings`
 
-Middleware Nuxt nie istnieje i nie zastąpiłoby `requireAdmin`. Każdy endpoint administracyjny sprawdza rolę w Expressie. Szczegóły sesji są w `docs/AUTH-SESSION.md`. Logowanie hasłem, odświeżenie access tokenu przy inspect oraz odczyt zamówień przez BFF są zaimplementowane. Wylogowanie i ochrona stron nie są. Kontrakt `requireAuth` i `requireAdmin` zostaje.
+Strony panelu ustawiają w `definePageMeta` named middleware `admin-session`. Middleware woła `runAdminSessionGate(useRequestFetch())` → Nuxt `GET /api/v1/auth/session` → `gateAccountSession` → istniejący `readAccountSession` / Express inspect. `useRequestFetch` przekazuje cookie podczas SSR; nawigacja klientowa używa tej samej trasy. Odpowiedź gate zawiera wyłącznie stan sesji (np. `{ "code": "ready" }`) — bez access/refresh tokenów i bez `userId`. Gate nie ustawia ani nie czyści cookie. Inspect może przedłużyć idle albo odświeżyć access zgodnie z polityką sesji w `docs/AUTH-SESSION.md`.
+
+Zachowanie nawigacyjne: HTTP 401 → przekierowanie na `/login`; HTTP 429, 503 i błąd transportu **nie** są traktowane jako wylogowanie. Middleware jest ochroną nawigacyjną / UX. **Nie** implementuje RBAC, **nie** potwierdza roli administratora i **nie** zastępuje Express `requireAdmin`.
+
+Każdy endpoint administracyjny nadal weryfikuje JWT (`requireAuth`) i rolę w `user_roles` (`requireAdmin`). Bezpośrednie wywołanie chronionego API musi być chronione niezależnie od routingu Nuxt. Szczegóły sesji: `docs/AUTH-SESSION.md`. Kontrakt tras: `docs/API.md`.
+
+Zaimplementowane w panelu: logowanie hasłem (`/login`), rotacja CSRF sesji w layoucie admina, wylogowanie w `AdminSidebar`, odświeżenie access tokenu przy inspect, gate sesji, middleware `admin-session` oraz odczyt zamówień przez BFF. Kontrakt `requireAuth` i `requireAdmin` zostaje.
 
 ## 8. Rozszerzalność
 Projektuj katalog tak, aby `product_type` rozróżniał:

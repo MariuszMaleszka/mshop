@@ -31,7 +31,7 @@ Nie wklejaj prawdziwych sekretów do dokumentacji i nie commituj pliku `.env`.
 4. Przygotuj zmienne z `.env.example` (skopiuj do lokalnego `.env` tylko jako prywatną listę — plik jest w `.gitignore`). Uzupełnij co najmniej to, czego wymaga start API i logowanie: `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SESSION_TOKEN_KEY`, `RATE_LIMIT_HMAC_KEY`, `BFF_INTERNAL_SECRET`, `NUXT_BFF_INTERNAL_SECRET` (ta sama wartość co `BFF_INTERNAL_SECRET`) oraz lokalnie `BFF_TRUSTED_PEERS=127.0.0.1,::1`. Generowanie kluczy 32 B base64 jest opisane w `.env.example`.
 5. Express **nie** ładuje pliku `.env`. Przed `pnpm dev` ustaw wymagane zmienne w środowisku procesu powłoki (PowerShell: `$env:NAME='...'`; bash: `export NAME=...`) albo w konfiguracji IDE, która startuje to samo `pnpm dev`. Oba procesy z `pnpm --parallel --filter './apps/*' dev` dziedziczą env rodzica. Projekt nie ma skryptu ani zależności do automatycznego wczytania `.env` do API.
 6. Uruchom aplikację: `pnpm dev` — Nuxt `:3000`, Express `:3001` (`PORT` domyślnie 3001).
-7. Sprawdzenie środowiska: `GET http://127.0.0.1:3001/api/v1/health` oraz `GET http://127.0.0.1:3001/api/v1/health/ready`; sklep na `http://127.0.0.1:3000`. Logowanie: strona `/login` (wymaga kompletnych zmiennych z punktu 4). Wylogowania i middleware ochrony stron jeszcze nie ma.
+7. Sprawdzenie środowiska: `GET http://127.0.0.1:3001/api/v1/health` oraz `GET http://127.0.0.1:3001/api/v1/health/ready`; sklep na `http://127.0.0.1:3000`. Logowanie: strona `/login` (wymaga kompletnych zmiennych z punktu 4). Panel ma wylogowanie i middleware nawigacyjne; uprawnienia nadal egzekwuje Express.
 
 Dodatkowe sprawdzenia jakości: `pnpm test`, `pnpm lint`, `pnpm build`. Test stron Nuxt: `pnpm --filter @shop/web test:nuxt` (poza CI).
 
