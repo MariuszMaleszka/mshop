@@ -12,8 +12,39 @@ import { assertNoSecrets, settle, withSecrets } from './admin-page-harness.js'
 
 const CSRF_URL = 'http://localhost:3000/api/v1/auth/csrf'
 const LOGIN_URL = 'http://localhost:3000/api/v1/auth/login'
+const MERGE_URL = 'http://localhost:3000/api/v1/cart/merge'
+const LOGOUT_URL = 'http://localhost:3000/api/v1/auth/logout'
 const CSRF_SECRET = randomBytes(32).toString('base64url')
 const NEXT_CSRF = randomBytes(32).toString('base64url')
+
+const mergeMocks = vi.hoisted(() => {
+  const mergeGuestCartAfterLogin = vi.fn()
+  let realMergeGuestCartAfterLogin
+
+  return {
+    mergeGuestCartAfterLogin,
+    setRealMerge(fn) {
+      realMergeGuestCartAfterLogin = fn
+    },
+    getRealMerge() {
+      return realMergeGuestCartAfterLogin
+    },
+  }
+})
+
+vi.mock(
+  '../../app/modules/cart/merge-after-login.js',
+  async (importOriginal) => {
+    const actual = await importOriginal()
+    mergeMocks.setRealMerge(actual.mergeGuestCartAfterLogin)
+    mergeMocks.mergeGuestCartAfterLogin.mockImplementation((...args) =>
+      actual.mergeGuestCartAfterLogin(...args),
+    )
+    return {
+      mergeGuestCartAfterLogin: mergeMocks.mergeGuestCartAfterLogin,
+    }
+  },
+)
 
 const navigateToMock = mockNuxtImport('navigateTo', () =>
   vi.fn(() => Promise.resolve()),
@@ -26,6 +57,10 @@ describe('login page', () => {
     vi.unstubAllGlobals()
     clearLoginCsrf()
     navigateToMock.mockClear()
+    mergeMocks.mergeGuestCartAfterLogin.mockReset()
+    mergeMocks.mergeGuestCartAfterLogin.mockImplementation((...args) =>
+      mergeMocks.getRealMerge()(...args),
+    )
     for (const wrapper of wrappers.splice(0)) {
       wrapper.unmount()
     }
@@ -56,7 +91,11 @@ describe('login page', () => {
     expect(wrapper.html()).not.toContain(CSRF_SECRET)
   })
 
-  it('logs in through the Nuxt BFF and leaves the login page', async () => {
+  it('merges the guest cart before navigating after a successful login', async () => {
+    const order = []
+    navigateToMock.mockImplementationOnce(async () => {
+      order.push('navigate')
+    })
     const pending = installAuthFetch([
       {
         url: CSRF_URL,
@@ -65,6 +104,16 @@ describe('login page', () => {
       {
         url: LOGIN_URL,
         response: jsonResponse(200, { csrfSecret: NEXT_CSRF }),
+        onCall() {
+          order.push('login')
+        },
+      },
+      {
+        url: MERGE_URL,
+        response: jsonResponse(200, { code: 'processed' }),
+        onCall() {
+          order.push('merge')
+        },
       },
     ])
     const wrapper = await mountLogin()
@@ -75,7 +124,11 @@ describe('login page', () => {
     await wrapper.get('form').trigger('submit.prevent')
     await settle()
 
-    expect(pending.calls).toHaveLength(2)
+    expect(pending.calls.map((call) => call.url)).toEqual([
+      CSRF_URL,
+      LOGIN_URL,
+      MERGE_URL,
+    ])
     assertAuthCall(pending.calls[1], {
       url: LOGIN_URL,
       method: 'POST',
@@ -85,11 +138,125 @@ describe('login page', () => {
         password: 'correct-password',
       },
     })
+    assertAuthCall(pending.calls[2], {
+      url: MERGE_URL,
+      method: 'POST',
+      csrf: NEXT_CSRF,
+      body: null,
+      credentials: 'include',
+    })
+    expect(order).toEqual(['login', 'merge', 'navigate'])
     expect(readLoginCsrf()).toBe(NEXT_CSRF)
     expect(navigateToMock).toHaveBeenCalledWith('/')
+    expect(wrapper.text()).not.toContain(LOGIN_MESSAGES.invalidCredentials)
+    expect(wrapper.html()).not.toContain('scalony')
     assertNoSecrets(wrapper)
     expect(wrapper.html()).not.toContain(NEXT_CSRF)
     expect(wrapper.html()).not.toContain('correct-password')
+  })
+
+  it('navigates after merge skipped without a login error', async () => {
+    const pending = installAuthFetch([
+      {
+        url: CSRF_URL,
+        response: jsonResponse(200, { csrfSecret: CSRF_SECRET }),
+      },
+      {
+        url: LOGIN_URL,
+        response: jsonResponse(200, { csrfSecret: NEXT_CSRF }),
+      },
+      {
+        url: MERGE_URL,
+        response: jsonResponse(200, { code: 'skipped' }),
+      },
+    ])
+    const wrapper = await mountLogin()
+    await settle()
+    await submitValidLogin(wrapper)
+
+    expect(pending.calls.at(-1).url).toBe(MERGE_URL)
+    expect(navigateToMock).toHaveBeenCalledWith('/')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+
+  it('navigates when merge is rejected and does not logout or clear guest cookies', async () => {
+    const pending = installAuthFetch([
+      {
+        url: CSRF_URL,
+        response: jsonResponse(200, { csrfSecret: CSRF_SECRET }),
+      },
+      {
+        url: LOGIN_URL,
+        response: jsonResponse(200, { csrfSecret: NEXT_CSRF }),
+      },
+      {
+        url: MERGE_URL,
+        response: jsonResponse(403, { code: 'forbidden' }),
+      },
+    ])
+    const wrapper = await mountLogin()
+    await settle()
+    await submitValidLogin(wrapper)
+
+    expect(pending.calls.map((call) => call.url)).toEqual([
+      CSRF_URL,
+      LOGIN_URL,
+      MERGE_URL,
+    ])
+    expect(pending.calls.some((call) => call.url === LOGOUT_URL)).toBe(false)
+    expect(navigateToMock).toHaveBeenCalledWith('/')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(readLoginCsrf()).toBe(NEXT_CSRF)
+  })
+
+  it('navigates when merge times out', async () => {
+    const pending = installAuthFetch([
+      {
+        url: CSRF_URL,
+        response: jsonResponse(200, { csrfSecret: CSRF_SECRET }),
+      },
+      {
+        url: LOGIN_URL,
+        response: jsonResponse(200, { csrfSecret: NEXT_CSRF }),
+      },
+    ])
+    mergeMocks.mergeGuestCartAfterLogin.mockImplementationOnce(async () => ({
+      code: 'failed',
+      status: 503,
+    }))
+    const wrapper = await mountLogin()
+    await settle()
+    await submitValidLogin(wrapper)
+
+    expect(pending.calls.map((call) => call.url)).toEqual([CSRF_URL, LOGIN_URL])
+    expect(mergeMocks.mergeGuestCartAfterLogin).toHaveBeenCalledTimes(1)
+    expect(navigateToMock).toHaveBeenCalledWith('/')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+
+  it('navigates when merge skips because csrf is missing', async () => {
+    const pending = installAuthFetch([
+      {
+        url: CSRF_URL,
+        response: jsonResponse(200, { csrfSecret: CSRF_SECRET }),
+      },
+      {
+        url: LOGIN_URL,
+        response: jsonResponse(200, { csrfSecret: NEXT_CSRF }),
+      },
+    ])
+    mergeMocks.mergeGuestCartAfterLogin.mockImplementationOnce(async () => ({
+      code: 'skipped',
+      reason: 'missing_csrf',
+    }))
+    const wrapper = await mountLogin()
+    await settle()
+    await submitValidLogin(wrapper)
+
+    expect(pending.calls.some((call) => call.url === MERGE_URL)).toBe(false)
+    expect(mergeMocks.mergeGuestCartAfterLogin).toHaveBeenCalledTimes(1)
+    expect(navigateToMock).toHaveBeenCalledWith('/')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
   })
 
   it('shows the invalid credentials message after HTTP 401', async () => {
@@ -142,6 +309,10 @@ describe('login page', () => {
         defer: loginGate,
         response: jsonResponse(200, { csrfSecret: NEXT_CSRF }),
       },
+      {
+        url: MERGE_URL,
+        response: jsonResponse(200, { code: 'processed' }),
+      },
     ])
     const wrapper = await mountLogin()
     await settle()
@@ -159,6 +330,11 @@ describe('login page', () => {
     expect(wrapper.text()).toContain('Logowanie…')
     releaseLogin()
     await settle()
+    expect(pending.calls.map((call) => call.url)).toEqual([
+      CSRF_URL,
+      LOGIN_URL,
+      MERGE_URL,
+    ])
     expect(navigateToMock).toHaveBeenCalledWith('/')
   })
 
@@ -188,6 +364,7 @@ describe('login page', () => {
     await settle()
 
     expect(pending.calls[1].url).toBe(LOGIN_URL)
+    expect(pending.calls.some((call) => call.url === MERGE_URL)).toBe(false)
     expect(wrapper.text()).toContain(message)
     expect(wrapper.html()).not.toContain('wrong-password')
     expect(navigateToMock).not.toHaveBeenCalled()
@@ -195,6 +372,13 @@ describe('login page', () => {
     expect(
       pending.calls.filter((call) => call.url === CSRF_URL).length,
     ).toBeGreaterThanOrEqual(2)
+  }
+
+  async function submitValidLogin(wrapper) {
+    await wrapper.get('input[name="email"]').setValue('user@example.com')
+    await wrapper.get('input[name="password"]').setValue('correct-password')
+    await wrapper.get('form').trigger('submit.prevent')
+    await settle()
   }
 
   async function mountLogin() {
@@ -213,9 +397,14 @@ function installAuthFetch(steps) {
     const current = steps[Math.min(index, steps.length - 1)]
     index += 1
     calls.push({ url: String(url), init })
+    current.onCall?.(init)
 
     if (current.defer) {
       await current.defer
+    }
+
+    if (typeof current.response === 'function') {
+      return current.response(url, init)
     }
 
     return current.response
@@ -243,6 +432,10 @@ function assertAuthCall(call, expected) {
       ? headers.get('authorization')
       : null
   expect(authorization).toBeNull()
+
+  if (expected.credentials) {
+    expect(call.init?.credentials).toBe(expected.credentials)
+  }
 
   if (expected.csrf) {
     expect(headers.get('x-csrf-token')).toBe(expected.csrf)

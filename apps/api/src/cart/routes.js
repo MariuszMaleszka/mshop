@@ -1,3 +1,7 @@
+import {
+  VerifyAccountSessionCsrfError,
+  verifyAccountSessionCsrf,
+} from '../account-session/verify-account-session-csrf.js'
 import { requireAuth } from '../auth/require-auth.js'
 import { HttpError } from '../http/errors.js'
 import { validateRequest } from '../http/validate-request.js'
@@ -25,7 +29,12 @@ import {
   updateCartItemSchema,
 } from './validation.js'
 
-export function registerCartRoutes(app, { database } = {}) {
+export const ACCOUNT_SESSION_HASH_HEADER = 'x-mshop-account-session-hash'
+
+export function registerCartRoutes(
+  app,
+  { database, verifySessionCsrf = verifyAccountSessionCsrf } = {},
+) {
   app.get('/api/v1/cart', selectCartAccess, async (req, res) => {
     const data = await readCart(() => findCart(database, req))
     res.status(200).json({ data, meta: {} })
@@ -98,6 +107,11 @@ export function registerCartRoutes(app, { database } = {}) {
       return authenticate(req, res, next)
     },
     async (req, res) => {
+      await assertAccountSessionCsrf(req, {
+        database,
+        verifySessionCsrf,
+      })
+
       const sessionId = readGuestSessionId(req.get('cookie'))
 
       if (sessionId) {
@@ -116,6 +130,42 @@ export function registerCartRoutes(app, { database } = {}) {
       res.status(200).json({ data, meta: {} })
     },
   )
+}
+
+async function assertAccountSessionCsrf(req, { database, verifySessionCsrf }) {
+  let verified
+
+  try {
+    verified = await verifySessionCsrf({
+      database,
+      userId: req.auth.userId,
+      sessionHash: req.get(ACCOUNT_SESSION_HASH_HEADER),
+      csrfSecret: req.get('x-csrf-token'),
+    })
+  } catch (error) {
+    if (
+      error instanceof VerifyAccountSessionCsrfError &&
+      error.code === 'unavailable'
+    ) {
+      throw new HttpError({
+        status: 503,
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Service unavailable',
+        logMessage: 'cart.merge_csrf_unavailable',
+      })
+    }
+
+    throw error
+  }
+
+  if (!verified || verified.ok !== true) {
+    throw new HttpError({
+      status: 403,
+      code: 'FORBIDDEN',
+      message: 'Insufficient permissions',
+      logMessage: 'cart.merge_csrf_rejected',
+    })
+  }
 }
 
 function selectCartAccess(req, res, next) {

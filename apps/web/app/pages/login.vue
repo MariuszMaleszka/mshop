@@ -7,6 +7,7 @@ import {
 import { clearLoginCsrf } from '../modules/account-login/csrf-memory.js'
 import { validateLoginForm } from '../modules/account-login/form.js'
 import { LOGIN_MESSAGES } from '../modules/account-login/messages.js'
+import { mergeGuestCartAfterLogin } from '../modules/cart/merge-after-login.js'
 
 definePageMeta({ layout: 'shop' })
 
@@ -84,6 +85,7 @@ async function submitForm() {
   }
 
   password.value = ''
+  await mergeGuestCartAfterLogin(pageOrigin)
   await navigateTo('/')
   submitting.value = false
 }

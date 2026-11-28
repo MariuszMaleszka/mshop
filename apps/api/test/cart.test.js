@@ -2,13 +2,21 @@ import assert from 'node:assert/strict'
 import net from 'node:net'
 import { describe, it } from 'node:test'
 import {
+  createLoginChallengeValue,
+  sha256Hex,
+} from '../src/account-session/repository.js'
+import { VerifyAccountSessionCsrfError } from '../src/account-session/verify-account-session-csrf.js'
+import {
   ACCOUNT_CART_LOCK_NAMESPACE,
   GUEST_CART_LOCK_NAMESPACE,
   accountCartLockKey,
   addGuestCartItem,
   guestCartLockKey,
 } from '../src/cart/repository.js'
-import { registerCartRoutes } from '../src/cart/routes.js'
+import {
+  ACCOUNT_SESSION_HASH_HEADER,
+  registerCartRoutes,
+} from '../src/cart/routes.js'
 import { createApp } from '../src/app.js'
 import { createDatabase } from '../src/db/pool.js'
 import { loadConfig } from '../src/config.js'
@@ -31,6 +39,13 @@ const userId = '11111111-1111-4111-8111-111111111111'
 const otherUserId = '22222222-2222-4222-8222-222222222222'
 const accountToken = 'account-token'
 const otherAccountToken = 'other-account-token'
+const accountSessionId = createLoginChallengeValue()
+const accountSessionHash = sha256Hex(accountSessionId)
+const accountCsrfSecret = createLoginChallengeValue()
+const accountCsrfHash = sha256Hex(accountCsrfSecret)
+const otherAccountSessionHash = sha256Hex(createLoginChallengeValue())
+const otherAccountCsrfSecret = createLoginChallengeValue()
+const otherAccountCsrfHash = sha256Hex(otherAccountCsrfSecret)
 
 const cartId = '88888888-8888-4888-8888-888888888888'
 
@@ -130,7 +145,7 @@ function close(server) {
   })
 }
 
-function appWith(database, lines = [], accessTokens) {
+function appWith(database, lines = [], accessTokens, routeOptions = {}) {
   const logger = createLogger({
     nodeEnv: 'development',
     write(_level, line) {
@@ -143,7 +158,7 @@ function appWith(database, lines = [], accessTokens) {
     database,
     accessTokens,
     registerRoutes(router) {
-      registerCartRoutes(router, { database })
+      registerCartRoutes(router, { database, ...routeOptions })
     },
   })
 }
@@ -170,12 +185,12 @@ function accountTokens(users = { [accountToken]: userId }) {
 async function request(
   app,
   path,
-  { method = 'GET', cookie, body, authorization } = {},
+  { method = 'GET', cookie, body, authorization, headers: extraHeaders } = {},
 ) {
   const { server, baseUrl } = await listen(app)
 
   try {
-    const headers = {}
+    const headers = { ...(extraHeaders ?? {}) }
 
     if (cookie !== undefined) {
       headers.cookie = cookie
@@ -204,6 +219,20 @@ async function request(
     }
   } finally {
     await close(server)
+  }
+}
+
+function mergeAuth({
+  authorization = `Bearer ${accountToken}`,
+  sessionHash = accountSessionHash,
+  csrfSecret = accountCsrfSecret,
+} = {}) {
+  return {
+    authorization,
+    headers: {
+      [ACCOUNT_SESSION_HASH_HEADER]: sessionHash,
+      'x-csrf-token': csrfSecret,
+    },
   }
 }
 
@@ -1285,10 +1314,30 @@ function mergeDatabase({
   accountLines = [],
   accountRead = [cartLine(itemId, productId)],
   failUpdate = false,
+  accountSession = {
+    id_hash: accountSessionHash,
+    user_id: userId,
+    csrf_token_hash: accountCsrfHash,
+  },
 } = {}) {
   let merged = false
 
   return fakeDatabase(async (sql, params) => {
+    if (
+      sql.includes('from public.account_sessions') &&
+      sql.includes('id_hash = $1')
+    ) {
+      if (
+        accountSession &&
+        Array.isArray(params) &&
+        params[0] === accountSession.id_hash
+      ) {
+        return { rows: [accountSession] }
+      }
+
+      return { rows: [] }
+    }
+
     if (sql.includes('pg_advisory_xact_lock')) {
       return { rows: [{}] }
     }
@@ -1344,7 +1393,11 @@ describe('cart merge', () => {
     const result = await request(
       appWith(database, [], accountTokens()),
       '/api/v1/cart/merge',
-      { method: 'POST', cookie: guestCookie() },
+      {
+        method: 'POST',
+        cookie: guestCookie(),
+        headers: mergeAuth().headers,
+      },
     )
 
     assert.equal(result.status, 401)
@@ -1361,8 +1414,8 @@ describe('cart merge', () => {
       '/api/v1/cart/merge',
       {
         method: 'POST',
-        authorization: 'Bearer wrong-token',
         cookie: guestCookie(),
+        ...mergeAuth({ authorization: 'Bearer wrong-token' }),
       },
     )
 
@@ -1388,14 +1441,116 @@ describe('cart merge', () => {
       '/api/v1/cart/merge',
       {
         method: 'POST',
-        authorization: `Bearer ${accountToken}`,
         cookie: guestCookie(),
+        ...mergeAuth(),
       },
     )
 
     assert.equal(result.status, 503)
     assert.equal(result.body.error.code, 'SERVICE_UNAVAILABLE')
     assert.equal(database.calls.length, 0)
+  })
+
+  it('rejects missing or invalid account session CSRF before merge', async () => {
+    for (const headers of [
+      {},
+      { [ACCOUNT_SESSION_HASH_HEADER]: accountSessionHash },
+      { 'x-csrf-token': accountCsrfSecret },
+      {
+        [ACCOUNT_SESSION_HASH_HEADER]: 'not-a-hash',
+        'x-csrf-token': accountCsrfSecret,
+      },
+      {
+        [ACCOUNT_SESSION_HASH_HEADER]: accountSessionHash,
+        'x-csrf-token': 'short',
+      },
+      {
+        [ACCOUNT_SESSION_HASH_HEADER]: accountSessionHash,
+        'x-csrf-token': createLoginChallengeValue(),
+      },
+      {
+        [ACCOUNT_SESSION_HASH_HEADER]: otherAccountSessionHash,
+        'x-csrf-token': accountCsrfSecret,
+      },
+    ]) {
+      const database = mergeDatabase()
+      const result = await request(
+        appWith(database, [], accountTokens()),
+        '/api/v1/cart/merge',
+        {
+          method: 'POST',
+          authorization: `Bearer ${accountToken}`,
+          cookie: guestCookie(),
+          headers,
+        },
+      )
+
+      assert.equal(result.status, 403)
+      assert.equal(result.body.error.code, 'FORBIDDEN')
+      assert.equal(
+        database.calls.some((call) => call.sql === 'BEGIN'),
+        false,
+      )
+      assert.equal(
+        database.calls.some((call) =>
+          call.sql.includes('pg_advisory_xact_lock'),
+        ),
+        false,
+      )
+    }
+  })
+
+  it('rejects CSRF belonging to another user before merge', async () => {
+    const database = mergeDatabase({
+      accountSession: {
+        id_hash: otherAccountSessionHash,
+        user_id: otherUserId,
+        csrf_token_hash: otherAccountCsrfHash,
+      },
+    })
+    const result = await request(
+      appWith(database, [], accountTokens()),
+      '/api/v1/cart/merge',
+      {
+        method: 'POST',
+        cookie: guestCookie(),
+        ...mergeAuth({
+          sessionHash: otherAccountSessionHash,
+          csrfSecret: otherAccountCsrfSecret,
+        }),
+      },
+    )
+
+    assert.equal(result.status, 403)
+    assert.equal(result.body.error.code, 'FORBIDDEN')
+    assert.equal(
+      database.calls.some((call) => call.sql === 'BEGIN'),
+      false,
+    )
+  })
+
+  it('returns 503 when session CSRF verification is unavailable', async () => {
+    const database = mergeDatabase()
+    const result = await request(
+      appWith(database, [], accountTokens(), {
+        async verifySessionCsrf() {
+          throw new VerifyAccountSessionCsrfError('unavailable')
+        },
+      }),
+      '/api/v1/cart/merge',
+      {
+        method: 'POST',
+        cookie: guestCookie(),
+        ...mergeAuth(),
+      },
+    )
+
+    assert.equal(result.status, 503)
+    assert.equal(result.body.error.code, 'SERVICE_UNAVAILABLE')
+    assert.equal(
+      database.calls.some((call) => call.sql === 'BEGIN'),
+      false,
+    )
   })
 
   it('returns the account cart when the guest cookie is missing, invalid, or duplicated', async () => {
@@ -1412,9 +1567,9 @@ describe('cart merge', () => {
         '/api/v1/cart/merge',
         {
           method: 'POST',
-          authorization: `Bearer ${accountToken}`,
           cookie,
           body: { user_id: otherUserId, session_id: sessionId },
+          ...mergeAuth(),
         },
       )
 
@@ -1444,8 +1599,8 @@ describe('cart merge', () => {
         '/api/v1/cart/merge',
         {
           method: 'POST',
-          authorization: `Bearer ${accountToken}`,
           cookie: guestCookie(),
+          ...mergeAuth(),
         },
       )
 
@@ -1473,9 +1628,9 @@ describe('cart merge', () => {
       '/api/v1/cart/merge',
       {
         method: 'POST',
-        authorization: `Bearer ${accountToken}`,
         cookie: guestCookie(),
         body: { user_id: otherUserId },
+        ...mergeAuth(),
       },
     )
     const locks = database.calls.filter((call) =>
@@ -1545,8 +1700,8 @@ describe('cart merge', () => {
       '/api/v1/cart/merge',
       {
         method: 'POST',
-        authorization: `Bearer ${accountToken}`,
         cookie: guestCookie(),
+        ...mergeAuth(),
       },
     )
     const inserted = database.calls.filter((call) =>
@@ -1577,13 +1732,13 @@ describe('cart merge', () => {
 
     await request(app, '/api/v1/cart/merge', {
       method: 'POST',
-      authorization: `Bearer ${accountToken}`,
       cookie: guestCookie(),
+      ...mergeAuth(),
     })
     const result = await request(app, '/api/v1/cart/merge', {
       method: 'POST',
-      authorization: `Bearer ${accountToken}`,
       cookie: guestCookie(),
+      ...mergeAuth(),
     })
     const inserts = database.calls.filter((call) =>
       call.sql.startsWith('INSERT INTO public.cart_items'),
@@ -1604,8 +1759,8 @@ describe('cart merge', () => {
       '/api/v1/cart/merge',
       {
         method: 'POST',
-        authorization: `Bearer ${accountToken}`,
         cookie: guestCookie(),
+        ...mergeAuth(),
       },
     )
 
@@ -1630,8 +1785,8 @@ describe('cart merge', () => {
       '/api/v1/cart/merge',
       {
         method: 'POST',
-        authorization: `Bearer ${accountToken}`,
         cookie: guestCookie(),
+        ...mergeAuth(),
       },
     )
 
@@ -1656,8 +1811,8 @@ describe('cart merge', () => {
       '/api/v1/cart/merge',
       {
         method: 'POST',
-        authorization: `Bearer ${accountToken}`,
         cookie: guestCookie(),
+        ...mergeAuth(),
       },
     )
 
@@ -1679,8 +1834,8 @@ describe('cart merge', () => {
       '/api/v1/cart/merge',
       {
         method: 'POST',
-        authorization: `Bearer ${accountToken}`,
         cookie: guestCookie(),
+        ...mergeAuth(),
       },
     )
 
