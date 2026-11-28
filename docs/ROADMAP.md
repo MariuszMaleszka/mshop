@@ -3,7 +3,7 @@
 Statusy: `TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE`.
 Nie oznaczaj zadania jako DONE bez spełnienia kryteriów akceptacji.
 
-**Stan na:** 24 listopada 2026. Nie ma tu procentu ukończenia. Bieżący punkt wznowienia jest w `docs/PROJECT_HANDOFF.md`. Testy są w `docs/TESTING.md`.
+**Stan na:** 28 listopada 2026 (Stage 9). Nie ma tu procentu ukończenia. Bieżący punkt wznowienia jest w `docs/PROJECT_HANDOFF.md`. Testy są w `docs/TESTING.md`.
 
 ## Gdzie jest MVP
 
@@ -17,7 +17,7 @@ Status oznacza najwyższy poziom potwierdzony kodem i testami. „Przetestowane�
 | Koszyk gościa, konta i scalanie API | zaimplementowane i testowane | wywołanie `POST /api/v1/cart/merge` z Nuxt |
 | Checkout gotówkowy i sandbox P24 | zaimplementowane i testowane | produkcyjny checkout online zostaje wyłączony; zwrot i definitywna odmowa P24 nie istnieją |
 | Magazyn i rezerwacje | zaimplementowane częściowo | `NULL` blokuje zakup; online wygasa bez zużycia stanu; gotówkę zużywa tylko `mark-paid` |
-| Sesja konta | zaimplementowana częściowo | login i refresh są; brak wylogowania, middleware i `cart/merge` z Nuxt |
+| Sesja konta | zaimplementowana częściowo | login, refresh, session CSRF, logout i race mock store są; brak race na PostgreSQL / E2E, middleware i `cart/merge` z Nuxt |
 | Panel zamówień | zaimplementowany częściowo | odczyt przez BFF jest; brak ochrony stron, CRUD i operacji gotówki z UI |
 | Podatek i dokumenty sprzedaży | decyzja wymagana | `unknown` i `VAT_POLICY_NOT_CONFIRMED` blokują checkout |
 | Powiadomienia, dostawa, faktury, fiskalizacja | poza pierwszą wersją albo decyzja | patrz `docs/INTEGRATIONS.md` i sekcja 9 `docs/PROJECT_HANDOFF.md` |
@@ -27,16 +27,19 @@ Ukończone małe etapy sesji (nie wznawiać):
 - Stage 3E.9G — testy zachowania `/admin/orders` i `/admin/orders/:id` w Vitest: **DONE**
 - Stage 3F.1 — strona `/login` i klient BFF CSRF/login: **DONE**
 - Stage 3F.2 — odświeżenie sesji w `inspectAndExtendAccountSession`: **DONE**
+- Stage 4 — bootstrap session CSRF w layoucie admina (client-only, single-flight): **DONE**
+- Stage 5 — UI wylogowania w `AdminSidebar` podpięte do `submitAccountLogout`: **DONE**
+- Stage 6 — aktualizacja dokumentacji login → session CSRF → logout: **DONE**
+- Stage 8 — testy wyścigu logout × refresh na mock store: **DONE**
+- Stage 9 — dokumentacja po Stage 8: **DONE**
 
 Następny punkt wznowienia, każdy osobno i po zgodzie:
 
-1. Audyt aktualnego mechanizmu sesji po przerwie (kod + `docs/AUTH-SESSION.md`).
-2. Zaprojektowanie i implementacja wylogowania.
-3. Test wyścigu logout × refresh według sekcji 7 `docs/AUTH-SESSION.md`.
-4. Aktualizacja dokumentacji i testów po logout.
-5. Dopiero potem decyzja o middleware stron (bez traktowania każdej gotowej sesji jako admin) oraz o wywołaniu `cart/merge` z Nuxt.
+1. Opcjonalnie: race logout × refresh na prawdziwym PostgreSQL i/lub osobny `inspect` po race (§7).
+2. Ewentualnie E2E ścieżki auth (gdy pojawi się runner).
+3. Dopiero potem decyzja o middleware stron (bez traktowania każdej gotowej sesji jako admin) oraz o wywołaniu `cart/merge` z Nuxt.
 
-Odłożone (deferred / not started): logout, middleware ochrony stron, frontendowe RBAC, `cart/merge` z `apps/web`.
+Odłożone (deferred): race na PostgreSQL / `inspect` po race, E2E, middleware ochrony stron, frontendowe RBAC, `cart/merge` z `apps/web`.
 
 Kryterium zamknięcia etapu: kryteria z właściwej fazy poniżej oraz testy z `docs/TESTING.md` dla zmienionego zachowania. Samo istnienie pliku albo trasy nie zamyka etapu.
 
@@ -94,7 +97,7 @@ Acceptance spełnione dla zastosowanych migracji:
 Jeszcze otwarte: seed demonstracyjny całego sklepu nie istnieje. Lokalny skrypt katalogu nie nadaje roli `admin`, nie zawiera sekretów i nie zastępuje tego seeda.
 
 ## Phase 3 — Authentication & authorization
-Konfiguracja środowiska API, obsługa błędów HTTP, pula PostgreSQL, weryfikacja JWT, rola `admin` oraz walidacja żądań Zod są ukończone. Sesja konta obejmuje login, CSRF, stronę `/login`, odczyt z przedłużeniem idle oraz odświeżenie access tokenu przy inspect. Szczegóły i to, czego jeszcze nie ma, są w `docs/AUTH-SESSION.md`. Wylogowanie i middleware wymagają osobnej zgody.
+Konfiguracja środowiska API, obsługa błędów HTTP, pula PostgreSQL, weryfikacja JWT, rola `admin` oraz walidacja żądań Zod są ukończone. Sesja konta obejmuje login, CSRF challenge, stronę `/login`, odczyt z przedłużeniem idle, odświeżenie access tokenu przy inspect, rotację CSRF sesji oraz wylogowanie (BFF + UI). Szczegóły i to, czego jeszcze nie ma, są w `docs/AUTH-SESSION.md`. Middleware stron wymaga osobnej zgody.
 
 - [x] Scentralizować konfigurację API i walidować zmienne środowiskowe przez Zod.
 - [x] Ujednolicić błędy HTTP, identyfikator żądania i logowanie bez sekretów.
@@ -102,7 +105,9 @@ Konfiguracja środowiska API, obsługa błędów HTTP, pula PostgreSQL, weryfika
 - [ ] Skonfigurować produkcyjny projekt Supabase Auth. Lokalny plik `supabase/config.toml` nie jest tą polityką. `enable_signup` lokalnie nie rozstrzyga rejestracji produkcyjnej.
 - [x] Logowanie hasłem przez Nuxt BFF i wewnętrzny Express, ciasteczko sesji, CSRF przed logowaniem, strona `/login` oraz odczyt sesji z przedłużeniem bezczynności. Bearer, `requireAuth` i `requireAdmin` zostają.
 - [x] Odświeżenie access tokenu w `inspectAndExtendAccountSession` / `refreshAccountSession` według `docs/AUTH-SESSION.md`.
-- [ ] Wylogowanie według `docs/AUTH-SESSION.md` oraz test wyścigu logout × refresh. Kodu trasy wylogowania nie ma.
+- [x] Wylogowanie według `docs/AUTH-SESSION.md` (Express, Nuxt BFF, UI). Rotacja CSRF sesji po reloadzie.
+- [x] Testy wyścigu logout × refresh na mock store według sekcji 7 `docs/AUTH-SESSION.md` (Stage 8).
+- [ ] Race logout × refresh na prawdziwym PostgreSQL oraz osobny `inspect` po obu operacjach.
 - [ ] Google OAuth.
 - [ ] Apple OAuth.
 - [ ] Odzyskiwanie hasła.
@@ -112,7 +117,7 @@ Konfiguracja środowiska API, obsługa błędów HTTP, pula PostgreSQL, weryfika
 - [x] Dodać walidację żądań Zod, `req.validated` i paginację `page`/`limit`.
 
 Acceptance:
-- logowanie działa; wylogowanie nadal nie jest zaimplementowane.
+- logowanie i wylogowanie działają w kodzie i testach jednostkowych / Vitest; race logout × refresh pokryty mock store; brak E2E i race na PostgreSQL.
 - token nie daje dostępu do cudzych danych.
 - klient nie może nadać sobie admina.
 
@@ -188,7 +193,7 @@ Acceptance:
 - [x] Szczegóły jednego zamówienia: `GET /api/v1/orders/:id` i strona `/orders/{id}`. Odczyt nie oznacza zamówienia jako opłaconego.
 - [x] Administracyjna lista zamówień: `GET /api/v1/admin/orders`. Odczyt z paginacją, filtrami i sortowaniem. Bez zmian danych.
 - [x] Szczegóły zamówienia w API: `GET /api/v1/admin/orders/:id`. Odczyt snapshotu, płatności, rezerwacji, historii i zdarzeń. Bez rozstrzygania płatności.
-- [x] Layout panelu oraz `/admin/orders` i `/admin/orders/:id` czytają przez Nuxt BFF. Express sprawdza Bearer i rolę. Strona `/login` istnieje. Nie ma middleware ochrony stron ani wylogowania. Panel nie woła `mark-paid` ani `cancel`. Szczegóły pokazują skrót zamówienia, nie pełny dokument sprzedaży.
+- [x] Layout panelu oraz `/admin/orders` i `/admin/orders/:id` czytają przez Nuxt BFF. Express sprawdza Bearer i rolę. Strona `/login` istnieje. Layout admina bootstrappuje CSRF sesji; `AdminSidebar` ma wylogowanie. Nie ma middleware ochrony stron. Panel nie woła `mark-paid` ani `cancel`. Szczegóły pokazują skrót zamówienia, nie pełny dokument sprzedaży.
 - [ ] Zmiana statusu realizacji.
 - [ ] Historia statusów.
 - [ ] Lista klientów.

@@ -1,6 +1,7 @@
 # PROJECT HANDOFF – mshop
 
-**Stan na:** 24 listopada 2026  
+**Stan na:** 28 listopada 2026 (Stage 9)
+
 **Cel pliku:** bezpieczne wznowienie pracy po przerwie bez czytania historii rozmów.
 
 > W razie rozbieżności najpierw sprawdź kod i właściwy dokument (`AUTH-SESSION.md`, `API.md`, `DATABASE.md`, `ROADMAP.md`). Ten plik nie jest nowszy niż repozytorium.
@@ -9,7 +10,7 @@
 
 ### Opis
 
-Monorepo jednego sklepu internetowego (`mshop`): katalog, koszyk gościa i konta, scalanie koszyków w API, checkout gotówkowy i sandboxowy checkout online (Przelewy24), odczyt zamówień klienta i administratora, sesja konta z logowaniem i odświeżeniem access tokenu.
+Monorepo jednego sklepu internetowego (`mshop`): katalog, koszyk gościa i konta, scalanie koszyków w API, checkout gotówkowy i sandboxowy checkout online (Przelewy24), odczyt zamówień klienta i administratora, sesja konta z logowaniem, rotacją CSRF po reloadzie, odświeżeniem access tokenu i wylogowaniem.
 
 ### Stos
 
@@ -27,8 +28,8 @@ Wymagane: Node.js `>=22.22.3`, pnpm `10.34.9`.
 
 ### Architektura
 
-- `apps/web` — UI i BFF Nuxt (CSRF, login, inspect sesji, admin orders).
-- `apps/api` — logika biznesowa, PostgreSQL (`pg`), JWT, role, płatności.
+- `apps/web` — UI i BFF Nuxt (CSRF challenge, login, session CSRF, logout, inspect sesji, admin orders).
+- `apps/api` — logika biznesowa, PostgreSQL (`pg`), JWT, role, płatności, logout i rotacja CSRF sesji.
 - `packages/shared` — schematy Zod i stałe, bez logiki biznesowej.
 - `supabase/` — migracje SQL, seed, `config.toml`.
 
@@ -40,12 +41,12 @@ Express jest właścicielem logiki. Frontend nie zapisuje zamówień, płatnośc
 - Katalog publiczny, koszyk gościa i konta, `POST /api/v1/cart/merge` w API.
 - Checkout gotówkowy; sandboxowy checkout online P24; webhook `transaction/verify`; worker wygaszania rezerwacji online (15 min).
 - Odczyt zamówienia klienta; lista i szczegóły admin w Express + BFF Nuxt.
-- Sesja konta: CSRF, login, strona `/login`, inspect z przedłużeniem idle, **odświeżenie access tokenu** (Stage 3F.1 i 3F.2).
-- Testy Nuxt stron `/admin/orders`, `/admin/orders/:id`, `/login`.
+- Sesja konta: CSRF challenge, login, strona `/login`, inspect z przedłużeniem idle, odświeżenie access tokenu (Stage 3F.1 i 3F.2), **rotacja CSRF sesji** (BFF + layout admina), **logout** (Express + Nuxt BFF + UI w `AdminSidebar`).
+- Testy Nuxt: `/admin/orders`, `/admin/orders/:id`, `/login`, layout session CSRF, sidebar logout.
 
 ### Częściowe / niezrealizowane
 
-- **Logout** — niezaimplementowany.
+- **Wyścig logout × refresh** — podstawowe kolejności pokryte mock store (Stage 8); deferred: PostgreSQL, osobny `inspect` po race, E2E (sekcja 7 `AUTH-SESSION.md`).
 - **Middleware** ochrony stron Nuxt — brak.
 - **Frontendowe RBAC** — brak (rola tylko w Express `requireAdmin`).
 - **`cart/merge` z Nuxt** — API jest; front nie woła.
@@ -62,13 +63,16 @@ Szczegóły: `docs/AUTH-SESSION.md`. Trasy: `docs/API.md`.
 1. Strona `/login` → `POST /api/v1/auth/csrf` (bootstrap challenge cookie + sekret CSRF w pamięci modułu `csrf-memory.js`).
 2. `POST /api/v1/auth/login` na hoście Nuxt z hasłem i `X-CSRF-Token`.
 3. Nuxt → Express `POST /api/v1/internal/login` (sekret BFF, peer, IP klienta).
-4. Po sukcesie: HttpOnly cookie sesji (`mshop_session` / `__Host-mshop_session`), tokeny tylko w PostgreSQL (AES-256-GCM).
+4. Po sukcesie: HttpOnly cookie sesji (`mshop_session` / `__Host-mshop_session`), tokeny tylko w PostgreSQL (AES-256-GCM), hash CSRF w DB, jawny sekret CSRF w pamięci karty.
 5. Brak access/refresh w `localStorage` / `sessionStorage` / HTML.
 6. Błędy: 401 hasło, 403 CSRF, 429 rate limit, 503 niedostępność — mapowane w UI bez sekretów.
 
-### CSRF
+### CSRF sesji po zalogowaniu
 
-Osobne wyzwanie przed hasłem (`login_challenges`). Sekret challenge i sesji w pamięci modułu przeglądarki, nie w szablonie Vue.
+- Po reloadzie sekret w pamięci znika. Layout `admin.vue` w `onMounted` (client-only) woła `ensureAccountSessionCsrf` → `POST /api/v1/auth/session/csrf` → Express rotate.
+- Rotacja tylko dla sesji `ready`; nie przedłuża idle. Single-flight i reuse sekretu w tej samej karcie.
+- Strony publiczne / layout sklepu nie bootstrappują session CSRF.
+- Odczyty panelu nie wymagają CSRF; mutacje (w tym logout) wymagają.
 
 ### Sesje i refresh
 
@@ -79,18 +83,25 @@ Osobne wyzwanie przed hasłem (`login_challenges`). Sekret challenge i sesji w p
 - Brak retry starego refresh tokenu; spóźnione odpowiedzi nie nadpisują nowszej generacji.
 - Access uznawany za ważny wyłącznie na podstawie poprawnego JWT i `exp` (obecna implementacja).
 
+### Logout
+
+1. UI: „Wyloguj” w `AdminSidebar` → `submitAccountLogout` z aktualnym CSRF.
+2. Nuxt `POST /api/v1/auth/logout` → Express `POST /api/v1/internal/account-sessions/logout`.
+3. Express: weryfikacja CSRF, atomowe `DELETE ... RETURNING`, best-effort revoke Supabase (lokalny sukces niezależny od revoke).
+4. Polityka cookie Nuxt: 200 i 5xx/transport czyszczą cookie; **403 nie czyści**.
+5. Sukces UI → `navigateTo('/login')`. 403/503 → komunikat, bez fałszywego sukcesu.
+
 ### BFF
 
 Admin orders: Nuxt czyta cookie → inspect → Bearer do Express. Przeglądarka nie wysyła Bearer.
-
-### Brak logout
-
-Trasy wylogowania nie ma. Wyścig logout × refresh **nieprzetestowany**. Helper `supabase-logout.js` nie jest podpięty do trasy produktu.
 
 ### Ograniczenia
 
 - Middleware stron i frontendowe RBAC — deferred.
 - `cart/merge` z frontu — deferred.
+- Race logout × refresh na prawdziwym PostgreSQL, osobny `inspect` po race oraz E2E — deferred (mock store jest).
+- Multi-tab: rotacja CSRF w jednej karcie unieważnia sekret w innych; brak synchronizacji między kartami.
+- Best-effort revoke: nieudane unieważnienie Auth nie cofa lokalnego skasowania wiersza.
 - Produkcyjny proxy / `BFF_TRUSTED_PEERS` musi być jawnie ustawiony; pusta lista blokuje wewnętrzne wywołania.
 
 ## C. Ważne decyzje architektoniczne
@@ -117,9 +128,9 @@ Nierozstrzygnięte (nie oznaczać jako rozwiązane): status podatkowy sprzedawcy
 5. Testy: `pnpm test` (workspace), `pnpm --filter @shop/api test`, `pnpm --filter @shop/web test`, `pnpm --filter @shop/web test:nuxt`.
 6. Lint / build: `pnpm lint`, `pnpm format:check`, `pnpm build`.
 
-Wymagane do logowania i refresh (wartości lokalne, nie w repo):
+Wymagane do logowania, refresh, rotacji CSRF i logoutu (wartości lokalne, nie w repo):
 
-- `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_ANON_KEY` (login + refresh Auth)
+- `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_ANON_KEY` (login, refresh Auth, revoke przy logout)
 - `SESSION_TOKEN_KEY`, `RATE_LIMIT_HMAC_KEY` (32 bajty base64)
 - `BFF_INTERNAL_SECRET`, `BFF_TRUSTED_PEERS` (lokalnie `127.0.0.1,::1`)
 - `NUXT_BFF_INTERNAL_SECRET` (ten sam sekret po stronie Nuxt)
@@ -127,7 +138,7 @@ Wymagane do logowania i refresh (wartości lokalne, nie w repo):
 
 Nie ujawniaj ani nie commituj prawdziwych sekretów.
 
-Ostatnie raportowane liczby testów (Stage 3F.2, bez ponownego uruchomienia w DOCS.2): API **488**, Web Node **93**, Nuxt **21**. Szczegóły: `docs/TESTING.md`.
+Ostatnie lokalne liczby (Stage 8, 28 listopada 2026): API **362 pass / 65 skipped**; logout+refresh **27**; +rotate+supabase-logout **44**. Wcześniej Stage 6: Web Node **131**, Nuxt **32**. Szczegóły: `docs/TESTING.md`.
 
 ## E. Bezpieczeństwo i produkcja — blokery
 
@@ -137,7 +148,7 @@ Ostatnie raportowane liczby testów (Stage 3F.2, bez ponownego uruchomienia w DO
 - Ograniczone uprawnienia użytkownika DB zamiast uprzywilejowanego `pg`.
 - Nierozstrzygnięte kwestie podatkowe i dokumenty sprzedaży.
 - Produkcyjny checkout online wyłączony; stany P24 nierozstrzygnięte wymagają `docs/P24_RECONCILIATION.md`.
-- Brak logout, middleware i E2E.
+- Brak middleware stron i E2E; race logout × refresh bez PostgreSQL / bez osobnego `inspect` po race.
 - CSP nie jest egzekwowane (`nuxt.config.js` bez CSP).
 
 ## F. Jak wznowić pracę po przerwie
@@ -152,31 +163,31 @@ Ostatnie raportowane liczby testów (Stage 3F.2, bez ponownego uruchomienia w DO
 
 ### Kod do przejrzenia przed zmianami sesji
 
-- `apps/api/src/account-session/` — zwłaszcza `inspect-and-extend-account-session.js`, `refresh-account-session.js`, `repository.js`
-- `apps/api/src/auth/supabase-refresh.js`, `supabase-password-auth.js`
-- `apps/web/app/pages/login.vue`, `apps/web/app/modules/account-login/`
-- `apps/web/server/utils/read-account-session.js`, `admin-orders-bff.js`
-- Testy: `apps/api/test/refresh-account-session.test.js`, `inspect-and-extend-account-session*.test.js`
+- `apps/api/src/account-session/` — zwłaszcza `inspect-and-extend-account-session.js`, `refresh-account-session.js`, `logout-account-session.js`, `rotate-account-session-csrf.js`, `repository.js`
+- `apps/api/src/auth/supabase-refresh.js`, `supabase-password-auth.js`, `supabase-logout.js`
+- `apps/web/app/pages/login.vue`, `apps/web/app/layouts/admin.vue`, `apps/web/app/components/admin/AdminSidebar.vue`
+- `apps/web/app/modules/account-login/` (`bff.js`, `ensure-session-csrf.js`, `csrf-memory.js`)
+- `apps/web/server/utils/read-account-session.js`, `account-logout.js`, `account-session-csrf.js`, `admin-orders-bff.js`
+- Testy: `apps/api/test/refresh-account-session.test.js`, `logout-account-session.test.js`, `rotate-account-session-csrf.test.js`, `apps/web/test/nuxt/admin-*-*.test.js`
 
 ### Pierwszy następny etap
 
-1. Audyt aktualnego mechanizmu sesji po przerwie (kod + `AUTH-SESSION.md`).
-2. Zaprojektowanie i implementacja **logout**.
-3. Test wyścigu **logout × refresh**.
-4. Aktualizacja dokumentacji i testów.
-5. Dopiero potem decyzja o middleware i integracji `cart/merge` z Nuxt.
+1. Opcjonalnie: race logout × refresh na prawdziwym PostgreSQL i/lub osobny `inspect` po obu operacjach (sekcja 7 `AUTH-SESSION.md`).
+2. Ewentualnie E2E ścieżki login → panel → logout (gdy zespół doda runner).
+3. Dopiero potem decyzja o middleware stron (bez traktowania każdej gotowej sesji jako admin) oraz o wywołaniu `cart/merge` z Nuxt.
 
 ### Czego nie zmieniać bez ponownego audytu / zgody
 
 - `requireAuth` / `requireAdmin` i model Bearer.
 - Model pending / `refresh_generation` / absolute 12 h.
+- Polityka cookie logout (403 vs 5xx) i rotacja CSRF bez przedłużania idle.
 - Blokady `SELLER_TAX_STATUS_UNKNOWN`, `VAT_POLICY_NOT_CONFIRMED`, `STOCK_UNKNOWN`.
 - Produkcyjny P24, `shop_profile.seller_tax_status`, migracje bez zakresu.
 - Nie obchodzić rate limitów ani BFF peer/secret.
 
 ### Decyzje wymagające użytkownika
 
-- Start logout (zakres tras, unieważnienie Supabase, cookie).
+- Czy i kiedy race na PostgreSQL / `inspect` po race oraz E2E.
 - Czy i kiedy middleware stron oraz `cart/merge` z frontu.
 - Hosting, proxy, `BFF_TRUSTED_PEERS`, produkcyjne sekrety.
 - Potwierdzenie księgowe VAT i dokumentów sprzedaży.

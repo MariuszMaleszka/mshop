@@ -1,12 +1,21 @@
 <script setup>
-import { onUnmounted, ref, watch } from 'vue'
+import { onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import AdminHeader from '../components/admin/AdminHeader.vue'
 import AdminSidebar from '../components/admin/AdminSidebar.vue'
+import { ensureAccountSessionCsrf } from '../modules/account-login/ensure-session-csrf.js'
 
 const route = useRoute()
 
 useHead({ title: 'Panel administracyjny' })
 const open = ref(false)
+const sessionCsrfStatus = ref('idle')
+const sessionCsrfError = ref(null)
+
+provide('accountSessionCsrf', {
+  status: sessionCsrfStatus,
+  error: sessionCsrfError,
+  ensure: ensureAccountSessionCsrf,
+})
 
 function toggle() {
   open.value = !open.value
@@ -19,6 +28,30 @@ function close() {
 function onKeydown(event) {
   if (event.key === 'Escape') {
     close()
+  }
+}
+
+async function bootstrapSessionCsrf() {
+  if (import.meta.server) {
+    return
+  }
+
+  sessionCsrfStatus.value = 'loading'
+  sessionCsrfError.value = null
+
+  const result = await ensureAccountSessionCsrf({
+    origin: window.location.origin,
+  })
+
+  if (result.ok) {
+    sessionCsrfStatus.value = 'ready'
+    return
+  }
+
+  sessionCsrfStatus.value = 'error'
+  sessionCsrfError.value = {
+    status: result.status,
+    message: result.message ?? null,
   }
 }
 
@@ -36,6 +69,10 @@ watch(open, (value) => {
   }
 
   window.removeEventListener('keydown', onKeydown)
+})
+
+onMounted(() => {
+  void bootstrapSessionCsrf()
 })
 
 onUnmounted(() => {

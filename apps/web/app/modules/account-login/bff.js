@@ -63,6 +63,46 @@ export async function bootstrapLoginCsrf(origin, dependencies) {
   return { ok: true, status: 200 }
 }
 
+export function requestAccountSessionCsrf(origin, dependencies) {
+  return requestAuthJson(
+    origin,
+    'auth/session/csrf',
+    { method: 'POST' },
+    dependencies,
+  )
+}
+
+export async function bootstrapAccountSessionCsrf(origin, dependencies) {
+  const previous = readLoginCsrf()
+  const result = await requestAccountSessionCsrf(origin, dependencies)
+
+  if (!result.ok) {
+    return {
+      ok: false,
+      status: result.status,
+      message: csrfErrorMessage(result.status),
+    }
+  }
+
+  rememberLoginCsrf(result.csrfSecret)
+
+  if (!readLoginCsrf()) {
+    if (previous) {
+      rememberLoginCsrf(previous)
+    } else {
+      clearLoginCsrf()
+    }
+
+    return {
+      ok: false,
+      status: 503,
+      message: csrfErrorMessage(503),
+    }
+  }
+
+  return { ok: true, status: 200 }
+}
+
 export async function submitAccountLogin(
   origin,
   { email, password },

@@ -58,13 +58,16 @@ function createStore(initial = {}) {
     state,
     calls,
     async query(sql, params) {
-      calls.push({ sql, params })
+      const call = { sql, params }
+      calls.push(call)
 
       if (sql.includes('insert into public.auth_attempt_counters')) {
         if (state.rateAllowed === false) {
+          call.rowCount = 0
           return { rows: [] }
         }
 
+        call.rowCount = 1
         return { rows: [{ count: 1, window_start: new Date() }] }
       }
 
@@ -79,6 +82,7 @@ function createStore(initial = {}) {
           state.absolute_expires_at <= new Date() ||
           state.idle_expires_at <= new Date()
         ) {
+          call.rowCount = 0
           return { rows: [] }
         }
 
@@ -86,6 +90,7 @@ function createStore(initial = {}) {
         state.refresh_generation = params[1]
         state.refresh_started_at = state.forceStartedAt ?? new Date()
         state.refresh_token_hash = params[2]
+        call.rowCount = 1
         return {
           rows: [
             {
@@ -118,6 +123,7 @@ function createStore(initial = {}) {
           state.absolute_expires_at <= new Date() ||
           state.idle_expires_at <= new Date()
         ) {
+          call.rowCount = 0
           return { rowCount: 0 }
         }
 
@@ -136,11 +142,13 @@ function createStore(initial = {}) {
           nonce: params[7],
           tag: params[8],
         }
+        call.rowCount = 1
         return { rowCount: 1 }
       }
 
       if (sql.includes("refresh_state = 'unknown'")) {
         if (!state.present) {
+          call.rowCount = 0
           return { rowCount: 0 }
         }
 
@@ -149,9 +157,11 @@ function createStore(initial = {}) {
             state.refresh_state !== 'pending' ||
             state.refresh_generation !== params[1]
           ) {
+            call.rowCount = 0
             return { rowCount: 0 }
           }
         } else if (state.refresh_state !== 'pending') {
+          call.rowCount = 0
           return { rowCount: 0 }
         }
 
@@ -161,6 +171,7 @@ function createStore(initial = {}) {
         state.refresh_token_hash = null
         state.access = null
         state.refresh = null
+        call.rowCount = 1
         return { rowCount: 1 }
       }
 
@@ -290,6 +301,54 @@ function logoutInput(store, overrides = {}) {
     anonKey: 'anon-key',
     ...overrides,
   }
+}
+
+function refreshInput(store, overrides = {}) {
+  return {
+    database: store,
+    sessionHash,
+    key,
+    rateLimitKey,
+    supabaseUrl: 'http://127.0.0.1:54321',
+    anonKey: 'anon-key',
+    userId,
+    accessToken: expiredAccessToken(120, { sub: userId }),
+    refreshToken: oldRefresh,
+    keyVersion: 1,
+    ...overrides,
+  }
+}
+
+function isSaveRefreshSql(sql) {
+  return (
+    sql.includes("refresh_state = 'ready'") &&
+    sql.includes('refresh_generation = null') &&
+    sql.includes('access_ciphertext = $4')
+  )
+}
+
+function isUnknownSql(sql) {
+  return sql.includes("refresh_state = 'unknown'")
+}
+
+function saveAttempts(store) {
+  return store.calls.filter((call) => isSaveRefreshSql(call.sql))
+}
+
+function unknownAttempts(store) {
+  return store.calls.filter((call) => isUnknownSql(call.sql))
+}
+
+async function waitFor(predicate) {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (predicate()) {
+      return
+    }
+
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+
+  throw new Error('condition was not met')
 }
 
 function internalRequest(body = { sessionHash, csrfSecret }) {
@@ -491,11 +550,8 @@ describe('logoutAccountSession', () => {
       },
     )
 
-    for (let i = 0; i < 50 && store.state.refresh_state !== 'pending'; i += 1) {
-      await new Promise((resolve) => setImmediate(resolve))
-    }
-
-    assert.equal(store.state.refresh_state, 'pending')
+    await waitFor(() => store.state.refresh_state === 'pending')
+    const generation = store.state.refresh_generation
 
     const logoutResult = await logoutAccountSession(logoutInput(store), {
       revokeSession: async (input) => {
@@ -511,13 +567,130 @@ describe('logoutAccountSession', () => {
     const refreshResult = await refreshPromise
 
     assert.equal(refreshResult.status, 'unknown')
+    assert.equal(Object.hasOwn(refreshResult, 'accessToken'), false)
+    assert.equal(Object.hasOwn(refreshResult, 'refreshToken'), false)
     assert.equal(store.state.inserts, 0)
     assert.equal(store.state.present, false)
+    assert.deepEqual(
+      saveAttempts(store).map((call) => call.rowCount),
+      [0],
+    )
+    assert.equal(
+      saveAttempts(store).some((call) => call.params[1] === generation),
+      true,
+    )
+    assert.equal(unknownAttempts(store).length > 0, true)
+    assert.equal(
+      unknownAttempts(store).every(
+        (call) =>
+          call.params[0] === sessionHash &&
+          call.params[1] === generation &&
+          call.rowCount === 0,
+      ),
+      true,
+    )
     assert.equal(
       revoked.some((token) => String(token).startsWith('logout:')),
       true,
     )
     assert.equal(revoked.includes(lateAccess), true)
+    assert.equal(JSON.stringify(refreshResult).includes(lateAccess), false)
+    assert.equal(
+      JSON.stringify(refreshResult).includes('late-refresh-token'),
+      false,
+    )
+  })
+})
+
+describe('logout × refresh race', () => {
+  it('ages pending past fifteen seconds then logout still blocks a late save', async () => {
+    const lateAccess = futureAccessToken(3600, { sub: userId })
+    const store = createStore({
+      access: sealed(expiredAccessToken(120, { sub: userId })),
+      refresh: sealed(oldRefresh),
+    })
+    let releaseAuth
+    const authGate = new Promise((resolve) => {
+      releaseAuth = resolve
+    })
+
+    const refreshPromise = refreshAccountSession(refreshInput(store), {
+      refreshAuth: async () => {
+        await authGate
+        return {
+          accessToken: lateAccess,
+          refreshToken: 'aged-late-refresh',
+          userId,
+        }
+      },
+      revokeSession: async () => ({ outcome: 'revoked' }),
+    })
+
+    await waitFor(() => store.state.refresh_state === 'pending')
+    store.state.forceStartedAt = new Date(Date.now() - 20_000)
+    store.state.refresh_started_at = store.state.forceStartedAt
+
+    assert.equal(
+      (await logoutAccountSession(logoutInput(store))).status,
+      'logged_out',
+    )
+    assert.equal(store.state.present, false)
+
+    releaseAuth()
+    const refreshResult = await refreshPromise
+
+    assert.equal(refreshResult.status, 'unknown')
+    assert.equal(Object.hasOwn(refreshResult, 'accessToken'), false)
+    assert.equal(store.state.present, false)
+    assert.equal(store.state.inserts, 0)
+    assert.equal(
+      saveAttempts(store).every((call) => call.rowCount === 0),
+      true,
+    )
+  })
+
+  it('keeps the session deleted when logout runs after a successful refresh save', async () => {
+    const store = createStore({
+      access: sealed(expiredAccessToken(120, { sub: userId })),
+      refresh: sealed(oldRefresh),
+    })
+    const refreshedAccess = futureAccessToken(3600, { sub: userId })
+    const revoked = []
+
+    const refreshResult = await refreshAccountSession(refreshInput(store), {
+      refreshAuth: async () => ({
+        accessToken: refreshedAccess,
+        refreshToken: 'saved-refresh-token',
+        userId,
+      }),
+      revokeSession: async () => {
+        throw new Error('revoke should not run during successful refresh')
+      },
+    })
+
+    assert.equal(refreshResult.status, 'ready')
+    assert.equal(store.state.present, true)
+    assert.equal(store.state.refresh_state, 'ready')
+    assert.equal(store.state.inserts, 0)
+    assert.equal(saveAttempts(store).at(-1)?.rowCount, 1)
+
+    const logoutResult = await logoutAccountSession(logoutInput(store), {
+      revokeSession: async (input) => {
+        revoked.push(input.accessToken)
+        return { outcome: 'revoked' }
+      },
+    })
+
+    assert.equal(logoutResult.status, 'logged_out')
+    assert.equal(store.state.present, false)
+    assert.equal(store.state.inserts, 0)
+    assert.deepEqual(revoked, [refreshedAccess])
+    assert.equal(
+      store.calls.some((call) =>
+        call.sql.includes('insert into public.account_sessions'),
+      ),
+      false,
+    )
   })
 })
 

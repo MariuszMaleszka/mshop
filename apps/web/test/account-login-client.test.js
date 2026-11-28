@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { describe, it } from 'node:test'
 import {
+  bootstrapAccountSessionCsrf,
   bootstrapLoginCsrf,
   submitAccountLogin,
   submitAccountLogout,
@@ -178,6 +179,38 @@ describe('account login client', () => {
     assert.equal(result.ok, false)
     assert.equal(result.status, 503)
     assert.equal(readLoginCsrf(), null)
+  })
+
+  it('bootstraps session csrf into memory without storage side effects', async () => {
+    clearLoginCsrf()
+    const calls = []
+    const result = await bootstrapAccountSessionCsrf(origin, {
+      fetch: async (url, init) => {
+        calls.push({ url: String(url), init })
+        return json(200, { csrfSecret: nextCsrf })
+      },
+    })
+
+    assert.equal(result.ok, true)
+    assert.equal(readLoginCsrf(), nextCsrf)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, `${origin}/api/v1/auth/session/csrf`)
+    assert.equal(authorization(calls[0].init), null)
+    assert.equal(globalThis.localStorage?.getItem?.('csrf'), undefined)
+    assert.equal(globalThis.sessionStorage?.getItem?.('csrf'), undefined)
+  })
+
+  it('leaves csrf memory unchanged when session csrf bootstrap fails', async () => {
+    clearLoginCsrf()
+    rememberLoginCsrf(csrfSecret)
+    const result = await bootstrapAccountSessionCsrf(origin, {
+      fetch: async () =>
+        json(401, { code: 'invalid_session', csrfSecret: nextCsrf }),
+    })
+
+    assert.equal(result.ok, false)
+    assert.equal(result.status, 401)
+    assert.equal(readLoginCsrf(), csrfSecret)
   })
 })
 

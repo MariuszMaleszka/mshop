@@ -1,14 +1,18 @@
 # Sesja konta, BFF i ochrona logowania
 
-**Stan na:** 24 listopada 2026.
+**Stan na:** 28 listopada 2026 (Stage 9).
 
-Ten dokument jest jedyną szczegółową specyfikacją sesji. Tabele `account_sessions`, `login_challenges` i `auth_attempt_counters`, szyfrowanie AES-256-GCM oraz limiter PostgreSQL są w repozytorium. Działają bootstrap CSRF, strona `/login`, logowanie hasłem, zapis sesji, odczyt sesji z przedłużeniem bezczynności, odświeżenie access tokenu podczas inspect oraz odczyt zamówień administratora przez Nuxt BFF. Wylogowanie i middleware ochrony stron nadal nie są zaimplementowane. Kontrakt `requireAuth` i `requireAdmin` zostaje. Checkout i Przelewy24 są poza zakresem.
+Ten dokument jest jedyną szczegółową specyfikacją sesji. Tabele `account_sessions`, `login_challenges` i `auth_attempt_counters`, szyfrowanie AES-256-GCM oraz limiter PostgreSQL są w repozytorium. Działają bootstrap CSRF przed hasłem, strona `/login`, logowanie hasłem, zapis sesji, odczyt sesji z przedłużeniem bezczynności, odświeżenie access tokenu podczas inspect, rotacja CSRF sesji po reloadzie, wylogowanie (Express + Nuxt BFF + UI w panelu) oraz odczyt zamówień administratora przez Nuxt BFF. Middleware ochrony stron Nuxt nadal nie jest zaimplementowane. Kontrakt `requireAuth` i `requireAdmin` zostaje. Checkout i Przelewy24 są poza zakresem.
 
 Supabase Auth zostaje źródłem tożsamości. Administrator nie dostaje osobnego konta. Rola jest czytana z `public.user_roles` przy każdym żądaniu Expressa. Przeglądarka nie zapisuje access tokenu ani refresh tokenu w `localStorage` ani `sessionStorage`. Proces Nuxt i proces Express nie trzymają sesji użytkowników w zmiennych globalnych.
 
 ## 1. Co jest dziś
 
-Express weryfikuje access token z nagłówka `Authorization: Bearer` przez JWKS. Przeglądarka loguje się przez stronę Nuxt `/login` (`apps/web/app/pages/login.vue`), która najpierw woła `POST /api/v1/auth/csrf`, a potem `POST /api/v1/auth/login` na własny host. Express przyjmuje hasło tylko z zaufanego Nuxt przez `POST /api/v1/internal/login`. Sekret CSRF challenge i sesji trzyma w przeglądarce wyłącznie pamięć modułu `apps/web/app/modules/account-login/csrf-memory.js`, poza szablonem Vue. Access token i refresh token nie wracają do HTML ani do `localStorage`.
+Express weryfikuje access token z nagłówka `Authorization: Bearer` przez JWKS. Przeglądarka loguje się przez stronę Nuxt `/login` (`apps/web/app/pages/login.vue`), która najpierw woła `POST /api/v1/auth/csrf`, a potem `POST /api/v1/auth/login` na własny host. Express przyjmuje hasło tylko z zaufanego Nuxt przez `POST /api/v1/internal/login`. Po sukcesie login zapisuje w PostgreSQL skrót SHA-256 sekretu CSRF sesji; jawny sekret wraca w JSON i trafia wyłącznie do pamięci modułu `apps/web/app/modules/account-login/csrf-memory.js`, poza szablonem Vue. Access token i refresh token nie wracają do HTML ani do `localStorage`.
+
+Po przeładowaniu strony pamięć modułu jest pusta. Layout panelu (`apps/web/app/layouts/admin.vue`) w `onMounted` (tylko klient, nie SSR) woła single-flight `ensureAccountSessionCsrf`, które przy braku sekretu wysyła `POST /api/v1/auth/session/csrf`. Nuxt BFF woła Express `POST /api/v1/internal/account-sessions/csrf/rotate`. Rotacja jest dozwolona wyłącznie dla sesji `ready` z ważnym idle i absolute; nie przedłuża `idle_expires_at`. Gdy sekret jest już w pamięci tej karty, ensure nie rotuje ponownie. Layout sklepu i strony publiczne tego bootstrapu nie wołają.
+
+Wylogowanie: przycisk w `AdminSidebar` woła `submitAccountLogout` → `POST /api/v1/auth/logout` (Nuxt) → `POST /api/v1/internal/account-sessions/logout` (Express). Wymaga aktualnego `X-CSRF-Token`. Po sukcesie UI przekierowuje na `/login`. Błędy nie udają sukcesu i nie przekierowują.
 
 `useApi()` sam nie dokłada Bearer i nadal woła publiczne `apiBase` dla katalogu, koszyka, checkoutu, sesji gościa i odczytu zamówienia klienta. Lista i szczegóły w `/admin/orders` nie używają `useApi()`. Po `onMounted` wołają ten sam host Nuxt: `GET /api/v1/admin/orders` i `GET /api/v1/admin/orders/:id`. Serwer Nuxt czyta ciasteczko sesji przez `readAccountSession()`, woła `POST /api/v1/internal/account-sessions/inspect` i do Expressa wysyła jedno `GET` z `Authorization: Bearer` wziętym z wyniku inspect. Przeglądarka tego nagłówka nie wysyła. Inspect woła `inspectAndExtendAccountSession`: przy ważnym JWT przedłuża idle, a przy wygasłym `exp` uruchamia `refreshAccountSession` przed zwrotem tokenów. Brak sesji daje 401. Sesja bez wiersza `admin` daje 403 z Expressa. Limit odświeżeń daje 429 `rate_limited`. Nuxt nie sprawdza roli. Nie ma middleware stron, więc szablon panelu jest widoczny przed odpowiedzią JSON. SSR tych stron renderuje stan ładowania, bo pobranie jest tylko w `onMounted`. Po sukcesie logowania strona przechodzi na `/` i nie wnioskuje roli z sesji.
 
@@ -24,7 +28,7 @@ Jedno konto ma jeden mechanizm uwierzytelnienia: sesję BFF. Uprawnienie jest os
 | --- | --- | --- | --- |
 | Niezalogowany klient | Dalej `shop_guest_session` wprost do Expressa | Bez zmian | Bez zmian, dopóki osobna decyzja nie ruszy koszyka gościa |
 | Zalogowany klient | Ta sama sesja konta co administrator | Trasy konta nadal wymagają Bearer wprost do Expressa. Storefront ich tak nie woła | Te same trasy przechodzą przez Nuxt. Express dalej dostaje Bearer od serwera Nuxt |
-| Administrator | Ta sama sesja konta. Brak wiersza `admin` daje 403 | Strona `/login`, CSRF, logowanie i odświeżenie access tokenu przy inspect są zaimplementowane. Odczyt listy i szczegółów zamówień idzie przez Nuxt. Wylogowania i middleware stron nie ma | `mark-paid` i `cancel`, gdy panel ma je wołać. Middleware stron nie zastępuje `requireAdmin` |
+| Administrator | Ta sama sesja konta. Brak wiersza `admin` daje 403 | Strona `/login`, CSRF challenge, logowanie, rotacja CSRF sesji w layoucie admina, wylogowanie z sidebara oraz odświeżenie access tokenu przy inspect są zaimplementowane. Odczyt listy i szczegółów zamówień idzie przez Nuxt. Middleware stron nie ma | `mark-paid` i `cancel`, gdy panel ma je wołać. Middleware stron nie zastępuje `requireAdmin` |
 
 Jedna przeglądarka ma jedno ciasteczko sesji konta. Logowanie w tej przeglądarce unieważnia poprzedni wiersz wskazany przez dotychczasowe ciasteczko i wydaje nowy identyfikator. Inne urządzenia mogą mieć własne wiersze. Nie powstaje drugie ciasteczko „administratora”.
 
@@ -102,40 +106,74 @@ Gdy A dostanie nową parę, a warunkowy zapis nie znajdzie wiersza, A nie robi `
 
 ### Specyfikacja testu wyścigu logout × refresh
 
-Testu wyścigu z wylogowaniem jeszcze nie ma, bo logout nie jest zaimplementowany. Specyfikacja zostaje poniżej. Osobno istnieją już testy równoległego refresh tej samej sesji, spóźnionej odpowiedzi oraz warunkowego zapisu w `apps/api/test/refresh-account-session.test.js` i testach integracyjnych repository.
+**Status pokrycia (Stage 8):** podstawowe scenariusze kolejności są **przetestowane z mock store** w `apps/api/test/logout-account-session.test.js` (oraz powiązane przypadki w `refresh-account-session.test.js`). Nie jest to E2E ani test na prawdziwym PostgreSQL. Osobny `inspect` po obu operacjach nie wchodzi jeszcze do testu race.
+
+**Pokryte testami (mock store):**
+
+- logout usuwa sesję w trakcie `pending`, a spóźniony refresh dostaje `save` z `rowCount: 0`, bez INSERT i bez tokenów w wyniku;
+- po usunięciu wiersza próba oznaczenia `unknown` też kończy się zerowym zapisem;
+- wariant `refresh_started_at` starszy niż 15 sekund oraz logout przed spóźnionym zapisem;
+- kolejność odwrotna: udany zapis refresh → logout; sesja pozostaje usunięta, bez INSERT.
+
+**Nadal deferred (integracja / pełniejsza weryfikacja):**
+
+- test tej samej kolejności na prawdziwym PostgreSQL;
+- E2E przeglądarkowe;
+- osobny odczyt `inspect` po obu operacjach (punkt 7 checklisty poniżej).
 
 Przypadek skasowania w trakcie `pending`:
 
-1. Żądanie A zapisuje `pending` i `refresh_generation`.
-2. Żądanie B wykonuje logout i usuwa ten wiersz.
-3. Podstawiona odpowiedź Supabase wraca do A z nową parą tokenów.
-4. A wykonuje `UPDATE` nowej pary z warunkiem tej generacji, stanu `pending` i wieku poniżej 15 sekund.
-5. Liczba zmienionych wierszy wynosi zero.
-6. A nie wykonuje `INSERT`.
-7. Odczyt sesji po obu żądaniach nie znajduje wiersza.
+1. Żądanie A zapisuje `pending` i `refresh_generation`. *(testowane — mock)*
+2. Żądanie B wykonuje logout i usuwa ten wiersz. *(testowane — mock)*
+3. Podstawiona odpowiedź Supabase wraca do A z nową parą tokenów. *(testowane — mock)*
+4. A wykonuje `UPDATE` nowej pary z warunkiem tej generacji, stanu `pending` i wieku poniżej 15 sekund. *(testowane — mock)*
+5. Liczba zmienionych wierszy wynosi zero. *(testowane — mock)*
+6. A nie wykonuje `INSERT`. *(testowane — mock)*
+7. Odczyt sesji po obu żądaniach nie znajduje wiersza. *(wnioskowanie ze stanu mocka `present === false`; brak osobnego wywołania `inspect`)*
 
 Przypadek odpowiedzi po czasie:
 
-1. A zapisuje `pending` i generację.
-2. Czas `refresh_started_at` jest starszy niż 15 sekund, zanim nadejdzie odpowiedź. W teście wolno przestawić znacznik czasu.
-3. A wykonuje ten sam warunkowy `UPDATE`.
-4. Liczba zmienionych wierszy wynosi zero i nie powstaje drugi wiersz.
-5. Jeśli wiersz nadal jest `pending` z tą samą generacją, osobny `UPDATE` może ustawić `unknown` i wyczyścić tokeny. Jeśli logout zdążył wiersz usunąć, ten `UPDATE` też zmienia zero wierszy.
-6. Spóźniona para nie wraca do tabeli i nie nadpisuje nowszego wiersza tej samej przeglądarki, gdy logout albo nowe logowanie zdążyło powstać pod innym identyfikatorem.
+1. A zapisuje `pending` i generację. *(testowane — mock)*
+2. Czas `refresh_started_at` jest starszy niż 15 sekund, zanim nadejdzie odpowiedź. W teście wolno przestawić znacznik czasu. *(testowane — mock; także bez logoutu w `refresh-account-session.test.js`)*
+3. A wykonuje ten sam warunkowy `UPDATE`. *(testowane — mock)*
+4. Liczba zmienionych wierszy wynosi zero i nie powstaje drugi wiersz. *(testowane — mock)*
+5. Jeśli wiersz nadal jest `pending` z tą samą generacją, osobny `UPDATE` może ustawić `unknown` i wyczyścić tokeny. Jeśli logout zdążył wiersz usunąć, ten `UPDATE` też zmienia zero wierszy. *(oba warianty pokryte mockiem)*
+6. Spóźniona para nie wraca do tabeli i nie nadpisuje nowszego wiersza tej samej przeglądarki, gdy logout albo nowe logowanie zdążyło powstać pod innym identyfikatorem. *(logout: mock; nowe logowanie pod innym id — poza obecnym zestawem race)*
 
-W obu przypadkach log i odpowiedź HTTP nie zawierają tokenów.
+W obu przypadkach log i odpowiedź HTTP nie zawierają tokenów. *(asercje w testach mock)*
 
 ## 8. Wylogowanie
 
-**Status:** niezaimplementowane. Poniższy opis to zaakceptowany model docelowy, nie bieżący kod.
+**Status:** zaimplementowane i pokryte testami jednostkowymi / Vitest. Wyścig logout × refresh: podstawowe kolejności pokryte mock store (sekcja 7 / Stage 8). Brak E2E oraz testu race na prawdziwym PostgreSQL.
 
-Express ma kasować wiersz sesji, wygaszać ciasteczko i wołać unieważnienie refresh tokenu w Supabase tylko wtedy, gdy ten token został odczytany przed skasowaniem wiersza. Każde nowe żądanie szuka wiersza i bez niego dostaje 401.
+### Przepływ
+
+1. Użytownik klika „Wyloguj” w `apps/web/app/components/admin/AdminSidebar.vue` (dół sidebara panelu). Przycisk jest zablokowany na czas żądania.
+2. Klient wymaga sekretu w `csrf-memory`. Bez sekretu nie wysyła requestu i pokazuje komunikat błędu.
+3. `submitAccountLogout` wysyła `POST /api/v1/auth/logout` z `credentials: 'include'` i nagłówkiem `X-CSRF-Token`.
+4. Nuxt BFF (`logoutAccount`) sprawdza `Origin`/`Referer`, czyta cookie sesji i CSRF, woła Express `POST /api/v1/internal/account-sessions/logout` ze skrótem sesji i jawnym sekretem CSRF.
+5. Express (`logoutAccountSession`) porównuje skrót CSRF z wierszem, potem kasuje wiersz atomowym `DELETE ... RETURNING`. Z zwróconego wiersza odczytuje access token (jeśli da się odszyfrować) i woła best-effort `revokeSupabaseSession` (z jedną ponowną próbą przy wyniku `unknown`). Lokalny sukces logoutu **nie zależy** od powodzenia revoke.
+6. Brak wiersza albo równoległe skasowanie traktowane jest jako już wylogowany (`logged_out`). Zły CSRF daje `invalid_csrf` / HTTP 403 bez kasowania.
+7. Po HTTP 200 Nuxt czyści cookie sesji (`mshop_session` / `__Host-mshop_session`). Klient czyści pamięć CSRF i przekierowuje na `/login`.
+
+### Polityka cookie i lokalnego CSRF (BFF Nuxt + klient)
+
+| Wynik | Cookie sesji (Nuxt) | Pamięć CSRF (klient) | UI |
+| --- | --- | --- | --- |
+| 200 `logged_out` | czyszczone (gdy cookie było) | czyszczona | redirect `/login` |
+| 403 `forbidden` / zły CSRF | **nie** czyszczone | **nie** czyszczona | komunikat, bez redirectu |
+| 503 / błąd transportu | czyszczone (niepewny stan) | czyszczona | komunikat niedostępności, bez redirectu |
+| Brak cookie na wejściu | bez zmian | czyszczona po sukcesie idempotentnym | redirect po sukcesie klienta |
+
+### Ograniczenia pozostające w mocy
 
 Logout nie anuluje operacji, która już trwa. Nie przerywa rozpoczętej transakcji ani wywołania, które zdążyło przejść kontrolę sesji. Taka operacja może zakończyć się także zapisem danych. Sprawdzenie, że wiersz jeszcze istnieje, nie zamyka wyścigu: logout może usunąć go po sprawdzeniu, a przed commitem. Domknięcie tego wyścigu wymagałoby trzymania blokady wiersza sesji przez cały zapis biznesowy. Tego kosztu projekt nie przyjmuje i takiej gwarancji nie daje.
 
 Tak samo przy wygaśnięciu. Żądanie, które na starcie zastało sesję ważną, może się dokończyć po upływie 30 minut albo 12 godzin, także zapisem. Nie wolno mu przedłużyć bezczynności poza 12 godzin ani rozpocząć nowej rotacji po terminie. Następne żądanie sesji już nie dostanie.
 
 Access token skopiowany wcześniej działa do `exp`, jeżeli ktoś wywoła Express bezpośrednio. Tego okna ten projekt nie zamyka. Czasu `exp` nie ma w konfiguracji repozytorium.
+
+Revoke w Supabase jest best-effort. Gdy odszyfrowanie access tokenu się nie uda albo Auth zwróci wynik nieznany po ponowieniu, lokalny wiersz i tak jest już usunięty; para po stronie Supabase może zostać ważna do wygaśnięcia u dostawcy.
 
 ## 9. Co liczy się jako odświeżenie
 
@@ -232,9 +270,24 @@ Odpowiedzi:
 
 ## 13. CSRF po zalogowaniu
 
-Logowanie, odświeżenie, wylogowanie i późniejsze operacje zmieniające dane wymagają ciasteczka sesji, zgodnego `X-CSRF-Token` i dokładnego `Origin`. Bez `Origin` wymagany jest `Referer` tego samego originu. Samo `SameSite=Lax` nie jest uznawane za kompletną ochronę. Odczyt panelu nie wymaga tokenu CSRF i nadal wymaga sesji oraz `requireAdmin`.
+Logowanie, wylogowanie i późniejsze operacje zmieniające dane wymagają ciasteczka sesji, zgodnego `X-CSRF-Token` i dokładnego `Origin`. Bez `Origin` wymagany jest `Referer` tego samego originu. Samo `SameSite=Lax` nie jest uznawane za kompletną ochronę. Odczyt panelu (lista i szczegóły zamówień) nie wymaga tokenu CSRF i nadal wymaga sesji oraz `requireAdmin` po stronie Expressa.
 
-Token CSRF sesji zmienia się przy utworzeniu sesji i przy wylogowaniu. Nie zmienia się przy każdym odczycie.
+Token CSRF sesji (skrót w `account_sessions`, jawna wartość w pamięci karty):
+
+- powstaje przy udanym logowaniu;
+- jest **rotowany** przez `POST /api/v1/auth/session/csrf` → Express `POST /api/v1/internal/account-sessions/csrf/rotate`, gdy karta nie ma sekretu (typowo po reloadzie);
+- przestaje obowiązywać po wylogowaniu (wiersz usunięty) albo po kolejnej rotacji.
+
+Rotacja:
+
+- działa tylko gdy `refresh_state = 'ready'` oraz idle i absolute są w przyszłości;
+- aktualizuje wyłącznie `csrf_token_hash` i **nie** przedłuża `idle_expires_at`;
+- młody `pending` daje `session_pending` / 503; brak lub wygasła sesja → 401; limit → 429;
+- bootstrap klienta: `ensureAccountSessionCsrf` w layoucie `admin` (client-only, single-flight, bez auto-retry w pętli, reuse gdy sekret już jest).
+
+### Wiele kart i reload
+
+Pamięć CSRF jest per karta (moduł JS). Reload czy nowa karta nie dziedziczy sekretu z innej karty. Rotacja w jednej karcie zmienia hash w bazie, więc stary sekret w drugiej karcie przestaje przechodzić przy mutacjach (w tym logout) — typowo 403. Odczyty BFF bez CSRF nadal działają przy ważnym cookie. Nie ma synchronizacji sekretu między kartami.
 
 ## 14. CSP
 
@@ -276,8 +329,8 @@ Moduł `nuxt-security` jest w katalogu Nuxt i obsługuje nonce, ale jego domyśl
 2. Zrobione: limiter w Expressie, test awarii bazy i weryfikacja wewnętrznego wywołania. Podrobiony `X-Forwarded-For` i peer spoza listy są odrzucane. Adres do limitera przekazują bootstrap CSRF i logowanie.
 3. Zrobione: bootstrap CSRF, strona `/login` i logowanie hasłem, oba za limiterem. Nuxt ustawia ciasteczko sesji.
 4. Zrobione: rozpoznanie sesji, przedłużenie bezczynności i odświeżenie access tokenu przy odczycie. `POST /api/v1/internal/account-sessions/inspect` woła `inspectAndExtendAccountSession`. Młody `pending` daje 503 `session_pending` i nie przedłuża sesji. Gotowa sesja z ważnym `exp` dostaje nowe `idle_expires_at` w granicach 30 minut i 12 godzin. Wygasły `exp` uruchamia `refreshAccountSession` ze stanem `pending`, nowym `refresh_generation` i warunkowym `saveRefreshedSession`. `refresh_started_at` w przyszłości jest stanem `invalid`, nie młodym `pending`. Limit odświeżeń daje 429 `rate_limited`.
-5. Zrobione dla odczytu: `/admin/orders` i `/admin/orders/:id` idą przez Nuxt BFF. Express nadal sprawdza Bearer, `requireAuth` i `requireAdmin`. Middleware stron i wylogowanie nie są zrobione.
-6. Do zrobienia: wylogowanie według sekcji 8 oraz test wyścigu logout × refresh z sekcji 7. Specyfikacja zostaje; kodu logoutu nie ma.
+5. Zrobione dla odczytu: `/admin/orders` i `/admin/orders/:id` idą przez Nuxt BFF. Express nadal sprawdza Bearer, `requireAuth` i `requireAdmin`. Middleware stron nie jest zrobione.
+6. Zrobione: wylogowanie według sekcji 8 (Express `DELETE ... RETURNING`, best-effort revoke, Nuxt BFF, UI w `AdminSidebar`). Zrobione: rotacja CSRF sesji i bootstrap w layoucie admina (sekcja 13). Zrobione częściowo: testy wyścigu logout × refresh z sekcji 7 na mock store (Stage 8). Do zrobienia osobno: race na prawdziwym PostgreSQL, osobny `inspect` po race oraz E2E przeglądarkowe.
 7. Do zrobienia: CSP Report-Only i przegląd naruszeń.
 8. Do zrobienia: przeniesienie tras konta klienta na tę samą sesję. Bez drugiego ciasteczka.
 9. Do zrobienia: przeniesienie `mark-paid` i `cancel`, gdy mają być wołane z panelu.
