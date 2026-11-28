@@ -65,6 +65,10 @@ export function consumeCsrfRateLimit(database, { key, ip }) {
   return consume(database, key, 'csrf', [canonicalIp(ip)])
 }
 
+export function consumeSessionCsrfRateLimit(database, { key, sessionId }) {
+  return consume(database, key, 'csrf', [readSessionId(sessionId)])
+}
+
 export function consumeRefreshRateLimit(database, { key, sessionId }) {
   return consume(database, key, 'refresh', [readSessionId(sessionId)])
 }

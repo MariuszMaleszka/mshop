@@ -412,6 +412,59 @@ export async function deleteAccountSession(database, idHash) {
   return result.rowCount
 }
 
+export async function deleteAccountSessionReturning(database, idHash) {
+  assertSessionHash(idHash)
+
+  try {
+    const result = await database.query(
+      `
+        delete from public.account_sessions
+        where id_hash = $1
+        returning
+          refresh_state,
+          key_version,
+          access_ciphertext,
+          access_nonce,
+          access_tag
+      `,
+      [idHash],
+    )
+
+    return result.rows[0] ?? null
+  } catch (error) {
+    throw mapWriteError(error)
+  }
+}
+
+export async function rotateAccountSessionCsrfHash(
+  database,
+  { idHash, csrfTokenHash },
+) {
+  assertSessionHash(idHash)
+
+  if (typeof csrfTokenHash !== 'string' || !SESSION_HASH.test(csrfTokenHash)) {
+    throw new AccountSessionWriteError('rejected')
+  }
+
+  try {
+    const result = await database.query(
+      `
+        update public.account_sessions
+        set csrf_token_hash = $2
+        where id_hash = $1
+          and refresh_state = 'ready'
+          and absolute_expires_at > now()
+          and idle_expires_at > now()
+      `,
+      [idHash, csrfTokenHash],
+    )
+
+    return result.rowCount
+  } catch (error) {
+    throw mapWriteError(error)
+  }
+}
+
 export async function extendAccountSessionIdleExpiry(
   database,
   { idHash } = {},

@@ -8,6 +8,14 @@ import {
   INSPECT_ACCOUNT_SESSION_PATH,
 } from './inspect-account-session-route.js'
 import { handleInternalLogin, INTERNAL_LOGIN_PATH } from './internal-login.js'
+import {
+  handleLogoutAccountSession,
+  LOGOUT_ACCOUNT_SESSION_PATH,
+} from './logout-account-session-route.js'
+import {
+  handleRotateAccountSessionCsrf,
+  ROTATE_ACCOUNT_SESSION_CSRF_PATH,
+} from './rotate-account-session-csrf-route.js'
 
 export function registerLoginChallengeRoutes(app, dependencies) {
   app.post(LOGIN_CHALLENGE_PATH, async (request, response) => {
@@ -28,6 +36,18 @@ export function registerLoginChallengeRoutes(app, dependencies) {
   app.post(INSPECT_ACCOUNT_SESSION_PATH, async (request, response) => {
     response.set('Cache-Control', 'no-store')
     const result = await handleInspectAccountSession(request, dependencies)
+    response.status(result.status).json(result.body)
+  })
+
+  app.post(LOGOUT_ACCOUNT_SESSION_PATH, async (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    const result = await handleLogoutAccountSession(request, dependencies)
+    response.status(result.status).json(result.body)
+  })
+
+  app.post(ROTATE_ACCOUNT_SESSION_CSRF_PATH, async (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    const result = await handleRotateAccountSessionCsrf(request, dependencies)
     response.status(result.status).json(result.body)
   })
 }

@@ -97,6 +97,47 @@ export async function submitAccountLogin(
   return { ok: true, status: 200 }
 }
 
+export function requestAccountLogout(origin, dependencies) {
+  const csrfSecret = readLoginCsrf()
+
+  if (!csrfSecret) {
+    return Promise.resolve({
+      ok: false,
+      status: 403,
+      message: loginErrorMessage(403),
+    })
+  }
+
+  return requestLogoutJson(
+    origin,
+    {
+      method: 'POST',
+      headers: {
+        'X-CSRF-Token': csrfSecret,
+      },
+    },
+    dependencies,
+  )
+}
+
+export async function submitAccountLogout(origin, dependencies) {
+  const result = await requestAccountLogout(origin, dependencies)
+
+  if (result.ok || result.clearLocalCsrf === true) {
+    clearLoginCsrf()
+  }
+
+  if (!result.ok) {
+    return {
+      ok: false,
+      status: result.status,
+      message: loginErrorMessage(result.status),
+    }
+  }
+
+  return { ok: true, status: 200 }
+}
+
 async function requestAuthJson(origin, path, options, dependencies) {
   const result = await requestApi(
     nuxtApiBase(origin),
@@ -126,6 +167,46 @@ async function requestAuthJson(origin, path, options, dependencies) {
     status: result.status,
     csrfSecret,
   }
+}
+
+async function requestLogoutJson(origin, options, dependencies) {
+  const result = await requestApi(
+    nuxtApiBase(origin),
+    'auth/logout',
+    options,
+    dependencies,
+  )
+
+  if (result.status === 200 && !result.error && isLoggedOutBody(result.data)) {
+    return {
+      ok: true,
+      status: 200,
+      clearLocalCsrf: true,
+    }
+  }
+
+  if (result.status === 403) {
+    return {
+      ok: false,
+      status: 403,
+      clearLocalCsrf: false,
+    }
+  }
+
+  return {
+    ok: false,
+    status: result.status || 503,
+    clearLocalCsrf: true,
+  }
+}
+
+function isLoggedOutBody(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return false
+  }
+
+  const keys = Object.keys(body)
+  return keys.length === 1 && body.code === 'logged_out'
 }
 
 function readResponseCsrf(body) {

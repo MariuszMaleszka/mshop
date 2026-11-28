@@ -4,10 +4,12 @@ import { describe, it } from 'node:test'
 import {
   bootstrapLoginCsrf,
   submitAccountLogin,
+  submitAccountLogout,
 } from '../app/modules/account-login/bff.js'
 import {
   clearLoginCsrf,
   readLoginCsrf,
+  rememberLoginCsrf,
 } from '../app/modules/account-login/csrf-memory.js'
 import { validateLoginForm } from '../app/modules/account-login/form.js'
 import { LOGIN_MESSAGES } from '../app/modules/account-login/messages.js'
@@ -131,6 +133,51 @@ describe('account login client', () => {
       validateLoginForm({ email: 'a@b.c', password: 'secret' }).ok,
       true,
     )
+  })
+
+  it('logs out with the session csrf and clears local csrf memory', async () => {
+    clearLoginCsrf()
+    rememberLoginCsrf(nextCsrf)
+    const calls = []
+    const result = await submitAccountLogout(origin, {
+      fetch: async (url, init) => {
+        calls.push({ url: String(url), init })
+        return json(200, { code: 'logged_out' })
+      },
+    })
+
+    assert.equal(result.ok, true)
+    assert.equal(readLoginCsrf(), null)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, `${origin}/api/v1/auth/logout`)
+    assert.equal(headerValue(calls[0].init, 'x-csrf-token'), nextCsrf)
+    assert.equal(authorization(calls[0].init), null)
+  })
+
+  it('keeps local csrf memory when logout is rejected with 403', async () => {
+    clearLoginCsrf()
+    rememberLoginCsrf(nextCsrf)
+    const result = await submitAccountLogout(origin, {
+      fetch: async () => json(403, { code: 'forbidden' }),
+    })
+
+    assert.equal(result.ok, false)
+    assert.equal(result.status, 403)
+    assert.equal(readLoginCsrf(), nextCsrf)
+  })
+
+  it('clears local csrf memory when logout transport fails', async () => {
+    clearLoginCsrf()
+    rememberLoginCsrf(nextCsrf)
+    const result = await submitAccountLogout(origin, {
+      fetch: async () => {
+        throw new Error('network down')
+      },
+    })
+
+    assert.equal(result.ok, false)
+    assert.equal(result.status, 503)
+    assert.equal(readLoginCsrf(), null)
   })
 })
 

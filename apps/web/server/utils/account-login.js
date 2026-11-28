@@ -189,6 +189,15 @@ export function clearChallengeCookie(nodeEnv) {
   }
 }
 
+export function clearAccountSessionCookie(nodeEnv) {
+  const production = nodeEnv === 'production'
+
+  return {
+    name: accountSessionCookieName(nodeEnv),
+    options: cookieOptions(production),
+  }
+}
+
 function challengeCookieName(nodeEnv) {
   return nodeEnv === 'production'
     ? PRODUCTION_CHALLENGE_COOKIE
