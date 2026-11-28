@@ -27,7 +27,7 @@ import {
 import { requestAdminOrders } from '../../modules/admin-orders/bff.js'
 import { readAdminOrders } from '../../modules/admin-orders/view.js'
 
-definePageMeta({ layout: 'admin' })
+definePageMeta({ layout: 'admin', middleware: 'admin-session' })
 
 const pageOrigin = useRequestURL().origin
 const query = ref(createAdminOrdersQuery())

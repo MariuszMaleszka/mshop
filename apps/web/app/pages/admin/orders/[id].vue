@@ -7,7 +7,7 @@ import AppStatusBadge from '../../../components/ui/AppStatusBadge.vue'
 import { requestAdminOrders } from '../../../modules/admin-orders/bff.js'
 import { readAdminOrder } from '../../../modules/admin-orders/view.js'
 
-definePageMeta({ layout: 'admin' })
+definePageMeta({ layout: 'admin', middleware: 'admin-session' })
 
 const route = useRoute()
 const pageOrigin = useRequestURL().origin

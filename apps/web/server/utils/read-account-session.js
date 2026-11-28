@@ -9,6 +9,7 @@ import {
 
 const INSPECT_TIMEOUT_MS = 8000
 const SESSION_HASH = /^[0-9a-f]{64}$/
+const REQUEST_CACHE = Symbol('mshop.readAccountSession')
 
 export async function readAccountSession({
   request,
@@ -17,6 +18,32 @@ export async function readAccountSession({
   fetchImpl = fetch,
   timeoutMs = INSPECT_TIMEOUT_MS,
 } = {}) {
+  if (request && typeof request === 'object' && request[REQUEST_CACHE]) {
+    return request[REQUEST_CACHE]
+  }
+
+  const pending = readAccountSessionUncached({
+    request,
+    runtimeConfig,
+    nodeEnv,
+    fetchImpl,
+    timeoutMs,
+  })
+
+  if (request && typeof request === 'object') {
+    request[REQUEST_CACHE] = pending
+  }
+
+  return pending
+}
+
+async function readAccountSessionUncached({
+  request,
+  runtimeConfig,
+  nodeEnv,
+  fetchImpl,
+  timeoutMs,
+}) {
   const parsed = readCookieValue(
     cookieHeader(request),
     accountSessionCookieName(nodeEnv),

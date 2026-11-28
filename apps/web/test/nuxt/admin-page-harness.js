@@ -33,7 +33,17 @@ export function withSecrets(body) {
   }
 }
 
-export function installFetch(response, { defer = false } = {}) {
+export const SESSION_GATE_URL = 'http://localhost:3000/api/v1/auth/session'
+
+export function isSessionGateUrl(url) {
+  const href = String(url)
+  return href === SESSION_GATE_URL || href.endsWith('/api/v1/auth/session')
+}
+
+export function installFetch(
+  response,
+  { defer = false, sessionStatus = 200 } = {},
+) {
   let release = () => {}
   const gate = defer
     ? new Promise((resolve) => {
@@ -41,13 +51,36 @@ export function installFetch(response, { defer = false } = {}) {
       })
     : Promise.resolve()
   const calls = []
+  const sessionCalls = []
   const fetchImpl = vi.fn(async (url, init) => {
-    calls.push({ url: String(url), init, stack: new Error().stack ?? '' })
+    const href = String(url)
+    if (isSessionGateUrl(href)) {
+      sessionCalls.push({ url: href, init, stack: new Error().stack ?? '' })
+      return sessionGateResponse(sessionStatus)
+    }
+
+    calls.push({ url: href, init, stack: new Error().stack ?? '' })
     await gate
     return response
   })
   vi.stubGlobal('fetch', fetchImpl)
-  return { calls, release }
+  return { calls, sessionCalls, release }
+}
+
+function sessionGateResponse(status) {
+  if (status === 200) {
+    return jsonResponse(200, { code: 'ready' })
+  }
+
+  if (status === 401) {
+    return jsonResponse(401, { code: 'invalid_session' })
+  }
+
+  if (status === 429) {
+    return jsonResponse(429, { code: 'rate_limited' })
+  }
+
+  return jsonResponse(503, { code: 'unavailable' })
 }
 
 export function mountAdminPage(component, { route }) {
