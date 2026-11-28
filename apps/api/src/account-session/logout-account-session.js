@@ -23,14 +23,7 @@ export class LogoutAccountSessionError extends Error {
 }
 
 export async function logoutAccountSession(
-  {
-    database,
-    sessionHash,
-    csrfSecret,
-    key,
-    supabaseUrl,
-    anonKey,
-  } = {},
+  { database, sessionHash, csrfSecret, key, supabaseUrl, anonKey } = {},
   dependencies = {},
 ) {
   if (typeof sessionHash !== 'string' || !SESSION_HASH.test(sessionHash)) {
@@ -115,8 +108,7 @@ function csrfHashMatches(csrfSecret, storedHash) {
   const expected = Buffer.from(storedHash, 'utf8')
 
   return (
-    presented.length === expected.length &&
-    timingSafeEqual(presented, expected)
+    presented.length === expected.length && timingSafeEqual(presented, expected)
   )
 }
 

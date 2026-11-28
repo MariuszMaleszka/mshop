@@ -45,7 +45,8 @@ export async function handleRotateAccountSessionCsrf(
     return failure(400, 'invalid_request')
   }
 
-  const rotate = dependencies.rotateAccountSessionCsrf ?? rotateAccountSessionCsrf
+  const rotate =
+    dependencies.rotateAccountSessionCsrf ?? rotateAccountSessionCsrf
 
   try {
     const result = await rotate({

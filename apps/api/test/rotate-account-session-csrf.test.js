@@ -435,7 +435,9 @@ describe('rotateAccountSessionCsrf', () => {
 
   it('maps unknown, stale pending, missing, and expired sessions to invalid outcomes', async () => {
     const unknown = await rotateAccountSessionCsrf(
-      rotateInput(createStore({ refresh_state: 'unknown', access: null, refresh: null })),
+      rotateInput(
+        createStore({ refresh_state: 'unknown', access: null, refresh: null }),
+      ),
     )
     const stale = await rotateAccountSessionCsrf(
       rotateInput(
@@ -737,4 +739,3 @@ describe('handleRotateAccountSessionCsrf', () => {
     assert.equal(store.state.csrf_token_hash, before)
   })
 })
-

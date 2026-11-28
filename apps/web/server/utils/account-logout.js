@@ -34,7 +34,10 @@ export async function logoutAccount({
       : failure(403, 'forbidden')
   }
 
-  const session = readCookieValue(cookieHeader, accountSessionCookieName(nodeEnv))
+  const session = readCookieValue(
+    cookieHeader,
+    accountSessionCookieName(nodeEnv),
+  )
 
   if (session.status === 'absent') {
     return successWithoutClear()

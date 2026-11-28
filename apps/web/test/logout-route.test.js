@@ -43,7 +43,8 @@ globalThis.fetch = async (url, options) => {
   return Response.json(state.fetchBody, { status: state.fetchStatus })
 }
 
-const { default: handler } = await import('../server/api/v1/auth/logout.post.js')
+const { default: handler } =
+  await import('../server/api/v1/auth/logout.post.js')
 
 function createEvent(headers = {}) {
   return {

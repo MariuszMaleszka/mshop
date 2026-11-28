@@ -22,11 +22,7 @@ export default defineEventHandler(async (event) => {
   })
 
   if (result.clearSession && result.sessionCookie) {
-    deleteCookie(
-      event,
-      result.sessionCookie.name,
-      result.sessionCookie.options,
-    )
+    deleteCookie(event, result.sessionCookie.name, result.sessionCookie.options)
   }
 
   setResponseStatus(event, result.status)

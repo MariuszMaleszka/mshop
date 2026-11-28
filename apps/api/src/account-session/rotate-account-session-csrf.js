@@ -34,10 +34,8 @@ export async function rotateAccountSessionCsrf(
 
   const consumeLimit =
     dependencies.consumeSessionCsrfLimit ?? consumeSessionCsrfRateLimit
-  const createSecret =
-    dependencies.createSecret ?? createLoginChallengeValue
-  const rotateHash =
-    dependencies.rotateHash ?? rotateAccountSessionCsrfHash
+  const createSecret = dependencies.createSecret ?? createLoginChallengeValue
+  const rotateHash = dependencies.rotateHash ?? rotateAccountSessionCsrfHash
   const findClock = dependencies.findClock ?? findAccountSessionClock
 
   let limit
