@@ -1,6 +1,7 @@
 import { buildApiUrl } from '../../composables/use-api.js'
 
 const GUEST_ELIGIBLE = new Set(['no_account_session'])
+const MUTATION_METHODS = new Set(['POST', 'PATCH', 'DELETE'])
 
 /**
  * Loads the account cart from the Nuxt BFF.
@@ -14,6 +15,19 @@ export async function loadAccountCartFromBff(origin, dependencies = {}) {
   }
 }
 
+/**
+ * Mutates the account cart through the Nuxt BFF.
+ * Caller supplies csrfSecret; browser never sends Bearer or session hash.
+ * Returns mode: account | guest | unavailable.
+ */
+export async function mutateAccountCartFromBff(origin, dependencies = {}) {
+  try {
+    return await runMutation(origin, dependencies)
+  } catch {
+    return unavailableResult(503)
+  }
+}
+
 async function runLoad(origin, dependencies) {
   const apiBase = nuxtApiBase(origin)
 
@@ -21,12 +35,9 @@ async function runLoad(origin, dependencies) {
     return unavailableResult(503)
   }
 
-  const fetchImpl =
-    typeof dependencies.fetch === 'function'
-      ? dependencies.fetch
-      : globalThis.fetch
+  const fetchImpl = resolveFetch(dependencies)
 
-  if (typeof fetchImpl !== 'function') {
+  if (!fetchImpl) {
     return unavailableResult(503)
   }
 
@@ -36,10 +47,94 @@ async function runLoad(origin, dependencies) {
     return unavailableResult(503)
   }
 
+  return await exchange(fetchImpl, url, { method: 'GET' }, dependencies)
+}
+
+async function runMutation(origin, dependencies) {
+  const method = dependencies.method
+
+  if (!MUTATION_METHODS.has(method)) {
+    return unavailableResult(503)
+  }
+
+  if (typeof dependencies.csrfSecret !== 'string' || !dependencies.csrfSecret) {
+    return unavailableResult(403, 'FORBIDDEN')
+  }
+
+  const apiBase = nuxtApiBase(origin)
+
+  if (!apiBase) {
+    return unavailableResult(503)
+  }
+
+  const fetchImpl = resolveFetch(dependencies)
+
+  if (!fetchImpl) {
+    return unavailableResult(503)
+  }
+
+  const target = mutationTarget(dependencies)
+
+  if (!target) {
+    return unavailableResult(400, 'VALIDATION_ERROR')
+  }
+
+  const url = buildApiUrl(apiBase, target.path)
+
+  if (!url) {
+    return unavailableResult(503)
+  }
+
+  const init = {
+    method,
+    headers: {
+      'X-CSRF-Token': dependencies.csrfSecret,
+    },
+  }
+
+  if (target.body !== undefined) {
+    init.headers['content-type'] = 'application/json'
+    init.body = JSON.stringify(target.body)
+  }
+
+  return await exchange(fetchImpl, url, init, dependencies)
+}
+
+function mutationTarget({ method, productId, quantity, itemId }) {
+  if (method === 'POST') {
+    return {
+      path: 'cart/items',
+      body: { productId, quantity },
+    }
+  }
+
+  if (typeof itemId !== 'string' || itemId.length === 0) {
+    return null
+  }
+
+  if (method === 'PATCH') {
+    return {
+      path: `cart/items/${itemId}`,
+      body: { quantity },
+    }
+  }
+
+  return {
+    path: `cart/items/${itemId}`,
+    body: undefined,
+  }
+}
+
+async function exchange(fetchImpl, url, init, dependencies) {
   let response
 
   try {
-    response = await fetchWithOptionalTimeout(fetchImpl, url, dependencies)
+    response = await fetchWithOptionalTimeout(
+      fetchImpl,
+      url,
+      init,
+      dependencies,
+    )
   } catch {
     return unavailableResult(503)
   }
@@ -98,7 +193,23 @@ async function runLoad(origin, dependencies) {
     return unavailableResult(503, 'SERVICE_UNAVAILABLE')
   }
 
-  // Unexpected status, missing/unknown code, or malformed error body.
+  if (response.status === 400 || response.status === 404) {
+    const error = readExpressError(body)
+
+    if (!error) {
+      return unavailableResult(response.status)
+    }
+
+    return {
+      mode: 'account',
+      result: {
+        data: null,
+        error,
+        status: response.status,
+      },
+    }
+  }
+
   return unavailableResult(
     Number.isInteger(response.status) && response.status >= 400
       ? response.status
@@ -137,7 +248,41 @@ function messageFor(code) {
     return 'Service unavailable'
   }
 
+  if (code === 'VALIDATION_ERROR') {
+    return 'Invalid request data'
+  }
+
   return 'Service unavailable'
+}
+
+function readExpressError(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return null
+  }
+
+  const error = body.error
+
+  if (!error || typeof error !== 'object' || Array.isArray(error)) {
+    return null
+  }
+
+  const code =
+    typeof error.code === 'string' && /^[A-Z0-9_]+$/.test(error.code)
+      ? error.code
+      : null
+  const message =
+    typeof error.message === 'string' &&
+    error.message.length > 0 &&
+    error.message.length <= 300 &&
+    !/[\r\n]/.test(error.message)
+      ? error.message
+      : null
+
+  if (!code || !message) {
+    return null
+  }
+
+  return { code, message }
 }
 
 function readCode(body) {
@@ -167,15 +312,24 @@ function isCartEnvelope(body) {
   )
 }
 
-async function fetchWithOptionalTimeout(fetchImpl, url, dependencies) {
+function resolveFetch(dependencies) {
+  const fetchImpl =
+    typeof dependencies.fetch === 'function'
+      ? dependencies.fetch
+      : globalThis.fetch
+
+  return typeof fetchImpl === 'function' ? fetchImpl : null
+}
+
+async function fetchWithOptionalTimeout(fetchImpl, url, init, dependencies) {
   const timeoutMs = dependencies.timeoutMs
-  const init = {
-    method: 'GET',
+  const requestInit = {
+    ...init,
     credentials: 'include',
   }
 
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    return fetchImpl(url, init)
+    return fetchImpl(url, requestInit)
   }
 
   const controller = new AbortController()
@@ -185,7 +339,7 @@ async function fetchWithOptionalTimeout(fetchImpl, url, dependencies) {
 
   try {
     return await fetchImpl(url, {
-      ...init,
+      ...requestInit,
       signal: controller.signal,
     })
   } finally {

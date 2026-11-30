@@ -1,15 +1,34 @@
-let challengeSecret = null
+let loginChallengeSecret = null
+let sessionCsrfSecret = null
 
-export function rememberLoginCsrf(value) {
-  challengeSecret = isCsrfSecret(value) ? value : null
+export function rememberLoginChallengeCsrf(value) {
+  loginChallengeSecret = isCsrfSecret(value) ? value : null
 }
 
-export function readLoginCsrf() {
-  return challengeSecret
+export function readLoginChallengeCsrf() {
+  return loginChallengeSecret
 }
 
-export function clearLoginCsrf() {
-  challengeSecret = null
+export function clearLoginChallengeCsrf() {
+  loginChallengeSecret = null
+}
+
+export function rememberSessionCsrf(value) {
+  sessionCsrfSecret = isCsrfSecret(value) ? value : null
+}
+
+export function readSessionCsrf() {
+  return sessionCsrfSecret
+}
+
+export function clearSessionCsrf() {
+  sessionCsrfSecret = null
+}
+
+/** Clears both slots. Prefer the specific clearers in production code. */
+export function clearAllCsrfMemory() {
+  loginChallengeSecret = null
+  sessionCsrfSecret = null
 }
 
 function isCsrfSecret(value) {

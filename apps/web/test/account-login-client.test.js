@@ -8,9 +8,11 @@ import {
   submitAccountLogout,
 } from '../app/modules/account-login/bff.js'
 import {
-  clearLoginCsrf,
-  readLoginCsrf,
-  rememberLoginCsrf,
+  clearAllCsrfMemory,
+  clearLoginChallengeCsrf,
+  readLoginChallengeCsrf,
+  readSessionCsrf,
+  rememberSessionCsrf,
 } from '../app/modules/account-login/csrf-memory.js'
 import { validateLoginForm } from '../app/modules/account-login/form.js'
 import { LOGIN_MESSAGES } from '../app/modules/account-login/messages.js'
@@ -23,7 +25,7 @@ const refreshToken = 'refresh-token-should-not-leak'
 
 describe('account login client', () => {
   it('bootstraps a challenge without a bearer header', async () => {
-    clearLoginCsrf()
+    clearAllCsrfMemory()
     const calls = []
     const result = await bootstrapLoginCsrf(origin, {
       fetch: async (url, init) => {
@@ -33,7 +35,8 @@ describe('account login client', () => {
     })
 
     assert.equal(result.ok, true)
-    assert.equal(readLoginCsrf(), csrfSecret)
+    assert.equal(readLoginChallengeCsrf(), csrfSecret)
+    assert.equal(readSessionCsrf(), null)
     assert.equal(calls.length, 1)
     assert.equal(calls[0].url, `${origin}/api/v1/auth/csrf`)
     assert.equal(calls[0].init.method, 'POST')
@@ -42,19 +45,19 @@ describe('account login client', () => {
   })
 
   it('rejects an auth success body that includes extra secrets', async () => {
-    clearLoginCsrf()
+    clearAllCsrfMemory()
     const result = await bootstrapLoginCsrf(origin, {
       fetch: async () => json(200, { csrfSecret, accessToken, refreshToken }),
     })
 
     assert.equal(result.ok, false)
-    assert.equal(readLoginCsrf(), null)
+    assert.equal(readLoginChallengeCsrf(), null)
     assert.equal(JSON.stringify(result).includes(accessToken), false)
     assert.equal(JSON.stringify(result).includes(refreshToken), false)
   })
 
   it('logs in with the challenge secret and keeps tokens out of memory', async () => {
-    clearLoginCsrf()
+    clearAllCsrfMemory()
     await bootstrapLoginCsrf(origin, {
       fetch: async () => json(200, { csrfSecret }),
     })
@@ -72,7 +75,8 @@ describe('account login client', () => {
     )
 
     assert.equal(result.ok, true)
-    assert.equal(readLoginCsrf(), nextCsrf)
+    assert.equal(readLoginChallengeCsrf(), null)
+    assert.equal(readSessionCsrf(), nextCsrf)
     assert.equal(calls.length, 1)
     assert.equal(calls[0].url, `${origin}/api/v1/auth/login`)
     assert.equal(calls[0].init.method, 'POST')
@@ -95,7 +99,7 @@ describe('account login client', () => {
     ]
 
     for (const [status, message] of cases) {
-      clearLoginCsrf()
+      clearAllCsrfMemory()
       await bootstrapLoginCsrf(origin, {
         fetch: async () => json(200, { csrfSecret }),
       })
@@ -111,20 +115,20 @@ describe('account login client', () => {
       assert.equal(result.ok, false)
       assert.equal(result.status, status)
       assert.equal(result.message, message)
-      assert.equal(readLoginCsrf(), null)
+      assert.equal(readLoginChallengeCsrf(), null)
       assert.equal(JSON.stringify(result).includes(accessToken), false)
     }
   })
 
   it('maps csrf failures without storing a secret', async () => {
-    clearLoginCsrf()
+    clearAllCsrfMemory()
     const result = await bootstrapLoginCsrf(origin, {
       fetch: async () => json(429, { code: 'rate_limited', csrfSecret }),
     })
 
     assert.equal(result.ok, false)
     assert.equal(result.message, LOGIN_MESSAGES.rateLimited)
-    assert.equal(readLoginCsrf(), null)
+    assert.equal(readLoginChallengeCsrf(), null)
   })
 
   it('validates required login fields locally', () => {
@@ -137,8 +141,8 @@ describe('account login client', () => {
   })
 
   it('logs out with the session csrf and clears local csrf memory', async () => {
-    clearLoginCsrf()
-    rememberLoginCsrf(nextCsrf)
+    clearAllCsrfMemory()
+    rememberSessionCsrf(nextCsrf)
     const calls = []
     const result = await submitAccountLogout(origin, {
       fetch: async (url, init) => {
@@ -148,7 +152,7 @@ describe('account login client', () => {
     })
 
     assert.equal(result.ok, true)
-    assert.equal(readLoginCsrf(), null)
+    assert.equal(readSessionCsrf(), null)
     assert.equal(calls.length, 1)
     assert.equal(calls[0].url, `${origin}/api/v1/auth/logout`)
     assert.equal(headerValue(calls[0].init, 'x-csrf-token'), nextCsrf)
@@ -156,20 +160,20 @@ describe('account login client', () => {
   })
 
   it('keeps local csrf memory when logout is rejected with 403', async () => {
-    clearLoginCsrf()
-    rememberLoginCsrf(nextCsrf)
+    clearAllCsrfMemory()
+    rememberSessionCsrf(nextCsrf)
     const result = await submitAccountLogout(origin, {
       fetch: async () => json(403, { code: 'forbidden' }),
     })
 
     assert.equal(result.ok, false)
     assert.equal(result.status, 403)
-    assert.equal(readLoginCsrf(), nextCsrf)
+    assert.equal(readSessionCsrf(), nextCsrf)
   })
 
   it('clears local csrf memory when logout transport fails', async () => {
-    clearLoginCsrf()
-    rememberLoginCsrf(nextCsrf)
+    clearAllCsrfMemory()
+    rememberSessionCsrf(nextCsrf)
     const result = await submitAccountLogout(origin, {
       fetch: async () => {
         throw new Error('network down')
@@ -178,11 +182,11 @@ describe('account login client', () => {
 
     assert.equal(result.ok, false)
     assert.equal(result.status, 503)
-    assert.equal(readLoginCsrf(), null)
+    assert.equal(readSessionCsrf(), null)
   })
 
   it('bootstraps session csrf into memory without storage side effects', async () => {
-    clearLoginCsrf()
+    clearAllCsrfMemory()
     const calls = []
     const result = await bootstrapAccountSessionCsrf(origin, {
       fetch: async (url, init) => {
@@ -192,7 +196,7 @@ describe('account login client', () => {
     })
 
     assert.equal(result.ok, true)
-    assert.equal(readLoginCsrf(), nextCsrf)
+    assert.equal(readSessionCsrf(), nextCsrf)
     assert.equal(calls.length, 1)
     assert.equal(calls[0].url, `${origin}/api/v1/auth/session/csrf`)
     assert.equal(authorization(calls[0].init), null)
@@ -201,8 +205,8 @@ describe('account login client', () => {
   })
 
   it('leaves csrf memory unchanged when session csrf bootstrap fails', async () => {
-    clearLoginCsrf()
-    rememberLoginCsrf(csrfSecret)
+    clearAllCsrfMemory()
+    rememberSessionCsrf(csrfSecret)
     const result = await bootstrapAccountSessionCsrf(origin, {
       fetch: async () =>
         json(401, { code: 'invalid_session', csrfSecret: nextCsrf }),
@@ -210,7 +214,24 @@ describe('account login client', () => {
 
     assert.equal(result.ok, false)
     assert.equal(result.status, 401)
-    assert.equal(readLoginCsrf(), csrfSecret)
+    assert.equal(readSessionCsrf(), csrfSecret)
+  })
+
+  it('clearing the login challenge after success leaves session csrf', async () => {
+    clearAllCsrfMemory()
+    await bootstrapLoginCsrf(origin, {
+      fetch: async () => json(200, { csrfSecret }),
+    })
+    await submitAccountLogin(
+      origin,
+      { email: 'user@example.com', password: 'secret-password' },
+      {
+        fetch: async () => json(200, { csrfSecret: nextCsrf }),
+      },
+    )
+
+    clearLoginChallengeCsrf()
+    assert.equal(readSessionCsrf(), nextCsrf)
   })
 })
 

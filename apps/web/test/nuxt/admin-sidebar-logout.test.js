@@ -4,8 +4,8 @@ import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import AdminSidebar from '../../app/components/admin/AdminSidebar.vue'
 import {
-  clearLoginCsrf,
-  rememberLoginCsrf,
+  clearAllCsrfMemory,
+  rememberSessionCsrf,
 } from '../../app/modules/account-login/csrf-memory.js'
 import { LOGOUT_MESSAGES } from '../../app/modules/account-login/messages.js'
 import { assertNoSecrets, settle } from './admin-page-harness.js'
@@ -22,7 +22,7 @@ describe('admin sidebar logout', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
-    clearLoginCsrf()
+    clearAllCsrfMemory()
     navigateToMock.mockClear()
     for (const wrapper of wrappers.splice(0)) {
       wrapper.unmount()
@@ -30,7 +30,7 @@ describe('admin sidebar logout', () => {
   })
 
   it('calls logout through the BFF and redirects to login on success', async () => {
-    rememberLoginCsrf(CSRF_SECRET)
+    rememberSessionCsrf(CSRF_SECRET)
     const pending = installLogoutFetch([
       {
         url: LOGOUT_URL,
@@ -52,7 +52,7 @@ describe('admin sidebar logout', () => {
   })
 
   it('disables the button while logout is in flight and ignores extra clicks', async () => {
-    rememberLoginCsrf(CSRF_SECRET)
+    rememberSessionCsrf(CSRF_SECRET)
     let release
     const gate = new Promise((resolve) => {
       release = resolve
@@ -84,7 +84,7 @@ describe('admin sidebar logout', () => {
   })
 
   it('keeps the user on the page after a 403 response', async () => {
-    rememberLoginCsrf(CSRF_SECRET)
+    rememberSessionCsrf(CSRF_SECRET)
     const pending = installLogoutFetch([
       {
         url: LOGOUT_URL,
@@ -108,7 +108,7 @@ describe('admin sidebar logout', () => {
   })
 
   it('keeps the user on the page after a 503 response', async () => {
-    rememberLoginCsrf(CSRF_SECRET)
+    rememberSessionCsrf(CSRF_SECRET)
     const pending = installLogoutFetch([
       {
         url: LOGOUT_URL,
@@ -131,7 +131,7 @@ describe('admin sidebar logout', () => {
   })
 
   it('does not send a logout request without a CSRF secret', async () => {
-    clearLoginCsrf()
+    clearAllCsrfMemory()
     const pending = installLogoutFetch([
       {
         url: LOGOUT_URL,

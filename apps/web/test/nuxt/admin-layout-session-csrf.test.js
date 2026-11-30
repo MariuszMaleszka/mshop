@@ -4,9 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import AdminLayout from '../../app/layouts/admin.vue'
 import ShopLayout from '../../app/layouts/shop.vue'
 import {
-  clearLoginCsrf,
-  readLoginCsrf,
-  rememberLoginCsrf,
+  clearAllCsrfMemory,
+  readSessionCsrf,
+  rememberSessionCsrf,
 } from '../../app/modules/account-login/csrf-memory.js'
 import { resetAccountSessionCsrfEnsureForTests } from '../../app/modules/account-login/ensure-session-csrf.js'
 import { assertNoSecrets, settle, withSecrets } from './admin-page-harness.js'
@@ -21,7 +21,7 @@ describe('admin layout session csrf', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
-    clearLoginCsrf()
+    clearAllCsrfMemory()
     resetAccountSessionCsrfEnsureForTests()
     document.cookie = 'mshop_session=; Max-Age=0; path=/'
     for (const wrapper of wrappers.splice(0)) {
@@ -43,7 +43,7 @@ describe('admin layout session csrf', () => {
     expect(pending.calls).toHaveLength(1)
     expect(pending.calls[0].url).toBe(CSRF_URL)
     expect(pending.calls[0].init.method).toBe('POST')
-    expect(readLoginCsrf()).toBe(CSRF_SECRET)
+    expect(readSessionCsrf()).toBe(CSRF_SECRET)
     expect(document.cookie).toContain('mshop_session=')
     expect(wrapper.vm.$.setupState.sessionCsrfStatus).toBe('ready')
     assertNoSecrets(wrapper)
@@ -51,7 +51,7 @@ describe('admin layout session csrf', () => {
   })
 
   it('does not rotate again when navigating within the account area', async () => {
-    rememberLoginCsrf(CSRF_SECRET)
+    rememberSessionCsrf(CSRF_SECRET)
     document.cookie = SESSION_COOKIE
     const pending = installSessionCsrfFetch([
       {
@@ -63,13 +63,13 @@ describe('admin layout session csrf', () => {
     await settle()
 
     expect(pending.calls).toHaveLength(0)
-    expect(readLoginCsrf()).toBe(CSRF_SECRET)
+    expect(readSessionCsrf()).toBe(CSRF_SECRET)
 
     await wrapper.vm.$.setupState.bootstrapSessionCsrf()
     await settle()
 
     expect(pending.calls).toHaveLength(0)
-    expect(readLoginCsrf()).toBe(CSRF_SECRET)
+    expect(readSessionCsrf()).toBe(CSRF_SECRET)
   })
 
   it('single-flights parallel layout bootstrap calls', async () => {
@@ -98,7 +98,7 @@ describe('admin layout session csrf', () => {
     await settle()
 
     expect(calls.filter((call) => call.url === CSRF_URL)).toHaveLength(1)
-    expect(readLoginCsrf()).toBe(CSRF_SECRET)
+    expect(readSessionCsrf()).toBe(CSRF_SECRET)
   })
 
   it('keeps the session cookie and exposes bootstrap failure without logout', async () => {
@@ -120,7 +120,7 @@ describe('admin layout session csrf', () => {
       pending.calls.some((call) => call.url.includes('/auth/logout')),
     ).toBe(false)
     expect(document.cookie).toContain('mshop_session=')
-    expect(readLoginCsrf()).toBeNull()
+    expect(readSessionCsrf()).toBeNull()
     expect(wrapper.vm.$.setupState.sessionCsrfStatus).toBe('error')
     expect(wrapper.vm.$.setupState.sessionCsrfError?.status).toBe(503)
     assertNoSecrets(wrapper)
@@ -177,7 +177,7 @@ describe('admin layout session csrf', () => {
     expect(pending.calls.filter((call) => call.url === CSRF_URL)).toHaveLength(
       0,
     )
-    expect(readLoginCsrf()).toBeNull()
+    expect(readSessionCsrf()).toBeNull()
     expect(wrapper.text()).toContain('public')
   })
 })

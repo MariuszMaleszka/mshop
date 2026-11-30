@@ -3,9 +3,9 @@ import { randomBytes } from 'node:crypto'
 import { describe, it } from 'node:test'
 import { submitAccountLogout } from '../app/modules/account-login/bff.js'
 import {
-  clearLoginCsrf,
-  readLoginCsrf,
-  rememberLoginCsrf,
+  clearAllCsrfMemory,
+  readSessionCsrf,
+  rememberSessionCsrf,
 } from '../app/modules/account-login/csrf-memory.js'
 import {
   ensureAccountSessionCsrf,
@@ -21,12 +21,12 @@ const nextCsrf = randomBytes(32).toString('base64url')
 describe('account session csrf ensure', () => {
   function reset() {
     resetAccountSessionCsrfEnsureForTests()
-    clearLoginCsrf()
+    clearAllCsrfMemory()
   }
 
   it('skips rotation when a CSRF secret is already available', async () => {
     reset()
-    rememberLoginCsrf(csrfSecret)
+    rememberSessionCsrf(csrfSecret)
     let calls = 0
 
     const result = await ensureAccountSessionCsrf(
@@ -42,7 +42,7 @@ describe('account session csrf ensure', () => {
     assert.equal(result.ok, true)
     assert.equal(result.reused, true)
     assert.equal(calls, 0)
-    assert.equal(readLoginCsrf(), csrfSecret)
+    assert.equal(readSessionCsrf(), csrfSecret)
   })
 
   it('does not rotate again for repeated ensure calls after success', async () => {
@@ -50,7 +50,7 @@ describe('account session csrf ensure', () => {
     let calls = 0
     const bootstrap = async () => {
       calls += 1
-      rememberLoginCsrf(nextCsrf)
+      rememberSessionCsrf(nextCsrf)
       return { ok: true, status: 200 }
     }
 
@@ -61,7 +61,7 @@ describe('account session csrf ensure', () => {
     assert.equal(second.ok, true)
     assert.equal(second.reused, true)
     assert.equal(calls, 1)
-    assert.equal(readLoginCsrf(), nextCsrf)
+    assert.equal(readSessionCsrf(), nextCsrf)
   })
 
   it('single-flights parallel ensure calls in the same tab', async () => {
@@ -75,7 +75,7 @@ describe('account session csrf ensure', () => {
     const bootstrap = async () => {
       calls += 1
       await gate
-      rememberLoginCsrf(nextCsrf)
+      rememberSessionCsrf(nextCsrf)
       return { ok: true, status: 200 }
     }
 
@@ -87,7 +87,7 @@ describe('account session csrf ensure', () => {
     assert.equal(a.ok, true)
     assert.equal(b.ok, true)
     assert.equal(calls, 1)
-    assert.equal(readLoginCsrf(), nextCsrf)
+    assert.equal(readSessionCsrf(), nextCsrf)
   })
 
   it('does not clear CSRF memory on bootstrap failure and allows controlled retry', async () => {
@@ -107,7 +107,7 @@ describe('account session csrf ensure', () => {
     assert.equal(failed.ok, false)
     assert.equal(failed.status, 503)
     assert.equal(calls, 1)
-    assert.equal(readLoginCsrf(), null)
+    assert.equal(readSessionCsrf(), null)
     assert.equal(hasAccountSessionCsrf(), false)
 
     const retried = await ensureAccountSessionCsrf(
@@ -115,7 +115,7 @@ describe('account session csrf ensure', () => {
       {
         bootstrap: async () => {
           calls += 1
-          rememberLoginCsrf(nextCsrf)
+          rememberSessionCsrf(nextCsrf)
           return { ok: true, status: 200 }
         },
       },
@@ -123,7 +123,7 @@ describe('account session csrf ensure', () => {
 
     assert.equal(retried.ok, true)
     assert.equal(calls, 2)
-    assert.equal(readLoginCsrf(), nextCsrf)
+    assert.equal(readSessionCsrf(), nextCsrf)
   })
 
   it('does not auto-retry bootstrap failures in a loop', async () => {
@@ -175,7 +175,7 @@ describe('account session csrf ensure', () => {
 
   it('logout uses the current CSRF secret and clears memory on success', async () => {
     reset()
-    rememberLoginCsrf(csrfSecret)
+    rememberSessionCsrf(csrfSecret)
     const calls = []
 
     const result = await submitAccountLogout(origin, {
@@ -195,7 +195,7 @@ describe('account session csrf ensure', () => {
     assert.equal(calls.length, 1)
     assert.equal(calls[0].url, `${origin}/api/v1/auth/logout`)
     assert.equal(headerValue(calls[0].init, 'x-csrf-token'), csrfSecret)
-    assert.equal(readLoginCsrf(), null)
+    assert.equal(readSessionCsrf(), null)
   })
 })
 

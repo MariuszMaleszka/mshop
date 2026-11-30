@@ -4,7 +4,7 @@ import {
   bootstrapLoginCsrf,
   submitAccountLogin,
 } from '../modules/account-login/bff.js'
-import { clearLoginCsrf } from '../modules/account-login/csrf-memory.js'
+import { clearLoginChallengeCsrf } from '../modules/account-login/csrf-memory.js'
 import { validateLoginForm } from '../modules/account-login/form.js'
 import { LOGIN_MESSAGES } from '../modules/account-login/messages.js'
 import { mergeGuestCartAfterLogin } from '../modules/cart/merge-after-login.js'
@@ -24,7 +24,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  clearLoginCsrf()
+  clearLoginChallengeCsrf()
 })
 
 async function prepareChallenge() {

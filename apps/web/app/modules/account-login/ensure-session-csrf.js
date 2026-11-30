@@ -1,14 +1,14 @@
 import { bootstrapAccountSessionCsrf } from './bff.js'
-import { readLoginCsrf } from './csrf-memory.js'
+import { readSessionCsrf } from './csrf-memory.js'
 
 let inFlight = null
 
 export function hasAccountSessionCsrf() {
-  return Boolean(readLoginCsrf())
+  return Boolean(readSessionCsrf())
 }
 
 export function requireAccountSessionCsrfForMutation() {
-  const csrfSecret = readLoginCsrf()
+  const csrfSecret = readSessionCsrf()
 
   if (!csrfSecret) {
     return {

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { describe, it } from 'node:test'
 import {
-  clearLoginCsrf,
-  rememberLoginCsrf,
+  clearAllCsrfMemory,
+  rememberSessionCsrf,
 } from '../app/modules/account-login/csrf-memory.js'
 import { mergeGuestCartAfterLogin } from '../app/modules/cart/merge-after-login.js'
 
@@ -31,8 +31,8 @@ function json(status, body) {
 
 describe('mergeGuestCartAfterLogin', () => {
   it('posts with session csrf from memory and credentials include', async () => {
-    clearLoginCsrf()
-    rememberLoginCsrf(csrfSecret)
+    clearAllCsrfMemory()
+    rememberSessionCsrf(csrfSecret)
     const calls = []
 
     const result = await mergeGuestCartAfterLogin(origin, {
@@ -58,7 +58,7 @@ describe('mergeGuestCartAfterLogin', () => {
   })
 
   it('returns skipped without a request when csrf memory is empty', async () => {
-    clearLoginCsrf()
+    clearAllCsrfMemory()
     const calls = []
     const result = await mergeGuestCartAfterLogin(origin, {
       fetch: async (url, init) => {
@@ -73,8 +73,8 @@ describe('mergeGuestCartAfterLogin', () => {
   })
 
   it('maps processed and skipped success bodies', async () => {
-    clearLoginCsrf()
-    rememberLoginCsrf(csrfSecret)
+    clearAllCsrfMemory()
+    rememberSessionCsrf(csrfSecret)
 
     const processed = await mergeGuestCartAfterLogin(origin, {
       fetch: async () => json(200, { code: 'processed' }),
@@ -89,8 +89,8 @@ describe('mergeGuestCartAfterLogin', () => {
 
   it('maps 401, 403, 429, and 503 without throwing', async () => {
     for (const status of [401, 403, 429, 503]) {
-      clearLoginCsrf()
-      rememberLoginCsrf(csrfSecret)
+      clearAllCsrfMemory()
+      rememberSessionCsrf(csrfSecret)
       const result = await mergeGuestCartAfterLogin(origin, {
         fetch: async () =>
           json(status, { code: 'forbidden', accessToken, sessionHash }),
@@ -102,8 +102,8 @@ describe('mergeGuestCartAfterLogin', () => {
   })
 
   it('maps transport errors and invalid json without throwing', async () => {
-    clearLoginCsrf()
-    rememberLoginCsrf(csrfSecret)
+    clearAllCsrfMemory()
+    rememberSessionCsrf(csrfSecret)
 
     const transport = await mergeGuestCartAfterLogin(origin, {
       fetch: async () => {
@@ -127,8 +127,8 @@ describe('mergeGuestCartAfterLogin', () => {
   })
 
   it('maps unexpected success payloads without throwing', async () => {
-    clearLoginCsrf()
-    rememberLoginCsrf(csrfSecret)
+    clearAllCsrfMemory()
+    rememberSessionCsrf(csrfSecret)
 
     const unexpected = await mergeGuestCartAfterLogin(origin, {
       fetch: async () => json(200, { code: 'merged', accessToken, csrfSecret }),
@@ -143,8 +143,8 @@ describe('mergeGuestCartAfterLogin', () => {
   })
 
   it('treats timeout as a soft failure and never throws', async () => {
-    clearLoginCsrf()
-    rememberLoginCsrf(csrfSecret)
+    clearAllCsrfMemory()
+    rememberSessionCsrf(csrfSecret)
 
     const result = await mergeGuestCartAfterLogin(origin, {
       timeoutMs: 25,
@@ -172,8 +172,8 @@ describe('mergeGuestCartAfterLogin', () => {
   })
 
   it('swallows unexpected csrf helper failures', async () => {
-    clearLoginCsrf()
-    rememberLoginCsrf(csrfSecret)
+    clearAllCsrfMemory()
+    rememberSessionCsrf(csrfSecret)
 
     const result = await mergeGuestCartAfterLogin(null, {
       fetch: async () => json(200, { code: 'processed' }),

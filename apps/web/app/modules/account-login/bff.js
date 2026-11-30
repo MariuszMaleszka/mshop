@@ -1,8 +1,11 @@
 import { requestApi } from '../../composables/use-api.js'
 import {
-  clearLoginCsrf,
-  readLoginCsrf,
-  rememberLoginCsrf,
+  clearLoginChallengeCsrf,
+  clearSessionCsrf,
+  readLoginChallengeCsrf,
+  readSessionCsrf,
+  rememberLoginChallengeCsrf,
+  rememberSessionCsrf,
 } from './csrf-memory.js'
 import { csrfErrorMessage, loginErrorMessage } from './messages.js'
 
@@ -11,7 +14,7 @@ export function requestLoginCsrf(origin, dependencies) {
 }
 
 export function requestAccountLogin(origin, { email, password }, dependencies) {
-  const csrfSecret = readLoginCsrf()
+  const csrfSecret = readLoginChallengeCsrf()
 
   if (!csrfSecret) {
     return Promise.resolve({
@@ -39,7 +42,7 @@ export function requestAccountLogin(origin, { email, password }, dependencies) {
 }
 
 export async function bootstrapLoginCsrf(origin, dependencies) {
-  clearLoginCsrf()
+  clearLoginChallengeCsrf()
   const result = await requestLoginCsrf(origin, dependencies)
 
   if (!result.ok) {
@@ -50,9 +53,9 @@ export async function bootstrapLoginCsrf(origin, dependencies) {
     }
   }
 
-  rememberLoginCsrf(result.csrfSecret)
+  rememberLoginChallengeCsrf(result.csrfSecret)
 
-  if (!readLoginCsrf()) {
+  if (!readLoginChallengeCsrf()) {
     return {
       ok: false,
       status: 503,
@@ -73,7 +76,7 @@ export function requestAccountSessionCsrf(origin, dependencies) {
 }
 
 export async function bootstrapAccountSessionCsrf(origin, dependencies) {
-  const previous = readLoginCsrf()
+  const previous = readSessionCsrf()
   const result = await requestAccountSessionCsrf(origin, dependencies)
 
   if (!result.ok) {
@@ -84,13 +87,13 @@ export async function bootstrapAccountSessionCsrf(origin, dependencies) {
     }
   }
 
-  rememberLoginCsrf(result.csrfSecret)
+  rememberSessionCsrf(result.csrfSecret)
 
-  if (!readLoginCsrf()) {
+  if (!readSessionCsrf()) {
     if (previous) {
-      rememberLoginCsrf(previous)
+      rememberSessionCsrf(previous)
     } else {
-      clearLoginCsrf()
+      clearSessionCsrf()
     }
 
     return {
@@ -115,7 +118,7 @@ export async function submitAccountLogin(
   )
 
   if (!result.ok) {
-    clearLoginCsrf()
+    clearLoginChallengeCsrf()
     return {
       ok: false,
       status: result.status,
@@ -123,10 +126,11 @@ export async function submitAccountLogin(
     }
   }
 
-  rememberLoginCsrf(result.csrfSecret)
+  clearLoginChallengeCsrf()
+  rememberSessionCsrf(result.csrfSecret)
 
-  if (!readLoginCsrf()) {
-    clearLoginCsrf()
+  if (!readSessionCsrf()) {
+    clearSessionCsrf()
     return {
       ok: false,
       status: 503,
@@ -138,7 +142,7 @@ export async function submitAccountLogin(
 }
 
 export function requestAccountLogout(origin, dependencies) {
-  const csrfSecret = readLoginCsrf()
+  const csrfSecret = readSessionCsrf()
 
   if (!csrfSecret) {
     return Promise.resolve({
@@ -164,7 +168,8 @@ export async function submitAccountLogout(origin, dependencies) {
   const result = await requestAccountLogout(origin, dependencies)
 
   if (result.ok || result.clearLocalCsrf === true) {
-    clearLoginCsrf()
+    clearSessionCsrf()
+    clearLoginChallengeCsrf()
   }
 
   if (!result.ok) {

@@ -4,8 +4,10 @@ import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import LoginPage from '../../app/pages/login.vue'
 import {
-  clearLoginCsrf,
-  readLoginCsrf,
+  clearAllCsrfMemory,
+  clearLoginChallengeCsrf,
+  readLoginChallengeCsrf,
+  readSessionCsrf,
 } from '../../app/modules/account-login/csrf-memory.js'
 import { LOGIN_MESSAGES } from '../../app/modules/account-login/messages.js'
 import { assertNoSecrets, settle, withSecrets } from './admin-page-harness.js'
@@ -55,7 +57,7 @@ describe('login page', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
-    clearLoginCsrf()
+    clearAllCsrfMemory()
     navigateToMock.mockClear()
     mergeMocks.mergeGuestCartAfterLogin.mockReset()
     mergeMocks.mergeGuestCartAfterLogin.mockImplementation((...args) =>
@@ -82,7 +84,7 @@ describe('login page', () => {
       method: 'POST',
       body: null,
     })
-    expect(readLoginCsrf()).toBe(CSRF_SECRET)
+    expect(readLoginChallengeCsrf()).toBe(CSRF_SECRET)
     expect(wrapper.text()).toContain('Logowanie')
     expect(
       wrapper.get('button[type="submit"]').attributes('disabled'),
@@ -146,13 +148,49 @@ describe('login page', () => {
       credentials: 'include',
     })
     expect(order).toEqual(['login', 'merge', 'navigate'])
-    expect(readLoginCsrf()).toBe(NEXT_CSRF)
+    expect(readSessionCsrf()).toBe(NEXT_CSRF)
     expect(navigateToMock).toHaveBeenCalledWith('/')
     expect(wrapper.text()).not.toContain(LOGIN_MESSAGES.invalidCredentials)
     expect(wrapper.html()).not.toContain('scalony')
     assertNoSecrets(wrapper)
     expect(wrapper.html()).not.toContain(NEXT_CSRF)
     expect(wrapper.html()).not.toContain('correct-password')
+  })
+
+  it('unmount clears login challenge but keeps session csrf after login', async () => {
+    installAuthFetch([
+      {
+        url: CSRF_URL,
+        response: jsonResponse(200, { csrfSecret: CSRF_SECRET }),
+      },
+      {
+        url: LOGIN_URL,
+        response: jsonResponse(200, { csrfSecret: NEXT_CSRF }),
+      },
+      {
+        url: MERGE_URL,
+        response: jsonResponse(200, { code: 'processed' }),
+      },
+    ])
+    const wrapper = await mountLogin()
+    await settle()
+    await submitValidLogin(wrapper)
+
+    expect(readLoginChallengeCsrf()).toBeNull()
+    expect(readSessionCsrf()).toBe(NEXT_CSRF)
+
+    wrapper.unmount()
+    const index = wrappers.indexOf(wrapper)
+    if (index >= 0) {
+      wrappers.splice(index, 1)
+    }
+
+    expect(readLoginChallengeCsrf()).toBeNull()
+    expect(readSessionCsrf()).toBe(NEXT_CSRF)
+
+    // Explicit challenge clearer must not wipe session csrf.
+    clearLoginChallengeCsrf()
+    expect(readSessionCsrf()).toBe(NEXT_CSRF)
   })
 
   it('navigates after merge skipped without a login error', async () => {
@@ -206,7 +244,7 @@ describe('login page', () => {
     expect(pending.calls.some((call) => call.url === LOGOUT_URL)).toBe(false)
     expect(navigateToMock).toHaveBeenCalledWith('/')
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
-    expect(readLoginCsrf()).toBe(NEXT_CSRF)
+    expect(readSessionCsrf()).toBe(NEXT_CSRF)
   })
 
   it('navigates when merge times out', async () => {
@@ -290,7 +328,7 @@ describe('login page', () => {
     expect(
       wrapper.get('button[type="submit"]').attributes('disabled'),
     ).toBeDefined()
-    expect(readLoginCsrf()).toBeNull()
+    expect(readLoginChallengeCsrf()).toBeNull()
     assertNoSecrets(wrapper)
   })
 
