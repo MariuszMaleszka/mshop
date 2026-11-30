@@ -45,6 +45,8 @@ export function registerCartRoutes(
     selectCartAccess,
     validateRequest({ body: addCartItemSchema }),
     async (req, res) => {
+      await requireAccountCartCsrf(req, { database, verifySessionCsrf })
+
       const { productId, quantity } = req.validated.body
 
       await readCart(async () => {
@@ -64,6 +66,8 @@ export function registerCartRoutes(
       body: updateCartItemSchema,
     }),
     async (req, res) => {
+      await requireAccountCartCsrf(req, { database, verifySessionCsrf })
+
       const updated = await readCart(() =>
         updateItem(
           database,
@@ -87,6 +91,8 @@ export function registerCartRoutes(
     selectCartAccess,
     validateRequest({ params: cartItemParamsSchema }),
     async (req, res) => {
+      await requireAccountCartCsrf(req, { database, verifySessionCsrf })
+
       const deleted = await readCart(() =>
         deleteItem(database, req, req.validated.params.id),
       )
@@ -130,6 +136,14 @@ export function registerCartRoutes(
       res.status(200).json({ data, meta: {} })
     },
   )
+}
+
+async function requireAccountCartCsrf(req, options) {
+  if (!hasAuthorizationHeader(req)) {
+    return
+  }
+
+  await assertAccountSessionCsrf(req, options)
 }
 
 async function assertAccountSessionCsrf(req, { database, verifySessionCsrf }) {

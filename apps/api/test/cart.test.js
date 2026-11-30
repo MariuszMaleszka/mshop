@@ -236,6 +236,31 @@ function mergeAuth({
   }
 }
 
+function accountSessionRow({
+  id_hash = accountSessionHash,
+  user_id = userId,
+  csrf_token_hash = accountCsrfHash,
+} = {}) {
+  return { id_hash, user_id, csrf_token_hash }
+}
+
+function withAccountSession(query, session = accountSessionRow()) {
+  return async (sql, params) => {
+    if (
+      sql.includes('from public.account_sessions') &&
+      sql.includes('id_hash = $1')
+    ) {
+      if (session && Array.isArray(params) && params[0] === session.id_hash) {
+        return { rows: [session] }
+      }
+
+      return { rows: [] }
+    }
+
+    return query(sql, params)
+  }
+}
+
 function guestCookie(id = sessionId) {
   return `theme=light; shop_guest_session=${id}`
 }
@@ -852,14 +877,16 @@ describe('account cart access', () => {
   })
 
   it('ignores a valid guest cookie when the bearer token is valid', async () => {
-    const database = fakeDatabase(async (sql) => plnCatalog(sql))
+    const database = fakeDatabase(
+      withAccountSession(async (sql) => plnCatalog(sql)),
+    )
     const result = await request(
       appWith(database, [], accountTokens()),
       '/api/v1/cart/items',
       {
         method: 'POST',
         cookie: guestCookie(),
-        authorization: `Bearer ${accountToken}`,
+        ...mergeAuth(),
         body: { productId, quantity: 1, user_id: otherUserId },
       },
     )
@@ -967,18 +994,20 @@ describe('account cart isolation', () => {
   })
 
   it('does not update or delete another user line', async () => {
-    const database = fakeDatabase(async () => ({ rows: [] }))
+    const database = fakeDatabase(
+      withAccountSession(async () => ({ rows: [] })),
+    )
     const app = appWith(database, [], accountTokens())
     const patched = await request(app, `/api/v1/cart/items/${otherItemId}`, {
       method: 'PATCH',
-      authorization: `Bearer ${accountToken}`,
       cookie: guestCookie(),
+      ...mergeAuth(),
       body: { quantity: 4, user_id: otherUserId },
     })
     const removed = await request(app, `/api/v1/cart/items/${otherItemId}`, {
       method: 'DELETE',
-      authorization: `Bearer ${accountToken}`,
       cookie: guestCookie(),
+      ...mergeAuth(),
     })
     const update = database.calls.find((call) => call.sql.startsWith('UPDATE'))
     const lock = database.calls.find((call) => call.sql.includes('FOR UPDATE'))
@@ -996,13 +1025,15 @@ describe('account cart isolation', () => {
   })
 
   it('prices an account line from the catalog and stores only the token user', async () => {
-    const database = fakeDatabase(async (sql) => plnCatalog(sql))
+    const database = fakeDatabase(
+      withAccountSession(async (sql) => plnCatalog(sql)),
+    )
     const result = await request(
       appWith(database, [], accountTokens()),
       '/api/v1/cart/items',
       {
         method: 'POST',
-        authorization: `Bearer ${accountToken}`,
+        ...mergeAuth(),
         body: {
           productId,
           quantity: 2,
@@ -1046,23 +1077,25 @@ describe('account cart isolation', () => {
   })
 
   it('returns 404 for a missing or inactive account product', async () => {
-    const missing = fakeDatabase(async () => ({ rows: [] }))
-    const inactive = fakeDatabase(async () => ({
-      rows: [
-        {
-          id: productId,
-          is_active: false,
-          currency: 'PLN',
-          price_amount: '12900',
-        },
-      ],
-    }))
+    const missing = fakeDatabase(withAccountSession(async () => ({ rows: [] })))
+    const inactive = fakeDatabase(
+      withAccountSession(async () => ({
+        rows: [
+          {
+            id: productId,
+            is_active: false,
+            currency: 'PLN',
+            price_amount: '12900',
+          },
+        ],
+      })),
+    )
     const missingResult = await request(
       appWith(missing, [], accountTokens()),
       '/api/v1/cart/items',
       {
         method: 'POST',
-        authorization: `Bearer ${accountToken}`,
+        ...mergeAuth(),
         body: { productId, quantity: 1 },
       },
     )
@@ -1071,7 +1104,7 @@ describe('account cart isolation', () => {
       '/api/v1/cart/items',
       {
         method: 'POST',
-        authorization: `Bearer ${accountToken}`,
+        ...mergeAuth(),
         body: { productId, quantity: 1 },
       },
     )
@@ -1093,22 +1126,24 @@ describe('account cart isolation', () => {
   })
 
   it('rejects a non-PLN product for the account cart', async () => {
-    const database = fakeDatabase(async () => ({
-      rows: [
-        {
-          id: productId,
-          is_active: true,
-          currency: 'EUR',
-          price_amount: '12900',
-        },
-      ],
-    }))
+    const database = fakeDatabase(
+      withAccountSession(async () => ({
+        rows: [
+          {
+            id: productId,
+            is_active: true,
+            currency: 'EUR',
+            price_amount: '12900',
+          },
+        ],
+      })),
+    )
     const result = await request(
       appWith(database, [], accountTokens()),
       '/api/v1/cart/items',
       {
         method: 'POST',
-        authorization: `Bearer ${accountToken}`,
+        ...mergeAuth(),
         body: { productId, quantity: 1 },
       },
     )
@@ -1124,15 +1159,17 @@ describe('account cart isolation', () => {
   })
 
   it('rolls back an account amount outside the safe integer range', async () => {
-    const database = fakeDatabase(async (sql) =>
-      plnCatalog(sql, { price: '5000000000000000', cart: [] }),
+    const database = fakeDatabase(
+      withAccountSession(async (sql) =>
+        plnCatalog(sql, { price: '5000000000000000', cart: [] }),
+      ),
     )
     const result = await request(
       appWith(database, [], accountTokens()),
       '/api/v1/cart/items',
       {
         method: 'POST',
-        authorization: `Bearer ${accountToken}`,
+        ...mergeAuth(),
         body: { productId, quantity: 2 },
       },
     )
@@ -1153,26 +1190,28 @@ describe('account cart isolation', () => {
   })
 
   it('rejects an account quantity that would overflow the integer column', async () => {
-    const database = fakeDatabase(async (sql) =>
-      plnCatalog(sql, {
-        price: '1',
-        lines: [
-          {
-            product_id: productId,
-            quantity: 2147483647,
-            price_amount: '1',
-            currency: 'PLN',
-          },
-        ],
-        cart: [],
-      }),
+    const database = fakeDatabase(
+      withAccountSession(async (sql) =>
+        plnCatalog(sql, {
+          price: '1',
+          lines: [
+            {
+              product_id: productId,
+              quantity: 2147483647,
+              price_amount: '1',
+              currency: 'PLN',
+            },
+          ],
+          cart: [],
+        }),
+      ),
     )
     const result = await request(
       appWith(database, [], accountTokens()),
       '/api/v1/cart/items',
       {
         method: 'POST',
-        authorization: `Bearer ${accountToken}`,
+        ...mergeAuth(),
         body: { productId, quantity: 1 },
       },
     )
@@ -1188,6 +1227,342 @@ describe('account cart isolation', () => {
     assert.equal(
       database.calls.some((call) => call.sql === 'COMMIT'),
       true,
+    )
+  })
+})
+
+describe('account cart mutation CSRF', () => {
+  const mutationPaths = [
+    {
+      name: 'POST /api/v1/cart/items',
+      path: '/api/v1/cart/items',
+      method: 'POST',
+      body: { productId, quantity: 1 },
+      mutatesWhen(database) {
+        return database.calls.some((call) =>
+          call.sql.startsWith('INSERT INTO public.cart_items'),
+        )
+      },
+    },
+    {
+      name: 'PATCH /api/v1/cart/items/:id',
+      path: `/api/v1/cart/items/${itemId}`,
+      method: 'PATCH',
+      body: { quantity: 3 },
+      mutatesWhen(database) {
+        return database.calls.some((call) => call.sql.startsWith('UPDATE'))
+      },
+    },
+    {
+      name: 'DELETE /api/v1/cart/items/:id',
+      path: `/api/v1/cart/items/${itemId}`,
+      method: 'DELETE',
+      mutatesWhen(database) {
+        return database.calls.some((call) => call.sql.startsWith('DELETE'))
+      },
+    },
+  ]
+
+  function mutationDatabaseQuery(sql) {
+    if (sql.includes('FOR UPDATE OF c') && sql.includes('cart_items')) {
+      return { rows: [{ cart_id: cartId, product_id: productId }] }
+    }
+
+    if (sql.includes('ci.product_id') && !sql.includes('p.name')) {
+      return {
+        rows: [
+          {
+            product_id: productId,
+            quantity: 2,
+            price_amount: '12900',
+            currency: 'PLN',
+          },
+        ],
+      }
+    }
+
+    if (sql.startsWith('UPDATE')) {
+      return { rows: [{ id: itemId }] }
+    }
+
+    if (sql.startsWith('DELETE')) {
+      return { rows: [{ id: itemId }] }
+    }
+
+    return plnCatalog(sql, {
+      cart: [{ ...cartLine(), quantity: 3 }],
+    })
+  }
+
+  function mutationDatabase(session = accountSessionRow()) {
+    return fakeDatabase(withAccountSession(mutationDatabaseQuery, session))
+  }
+
+  for (const mutation of mutationPaths) {
+    it(`accepts ${mutation.name} with a valid account session CSRF`, async () => {
+      const database = mutationDatabase()
+      const result = await request(
+        appWith(database, [], accountTokens()),
+        mutation.path,
+        {
+          method: mutation.method,
+          ...mergeAuth(),
+          body: mutation.body,
+        },
+      )
+
+      assert.equal(result.status, 200)
+      assert.equal(mutation.mutatesWhen(database), true)
+      assert.equal(
+        database.calls.some(
+          (call) =>
+            call.sql.includes('from public.account_sessions') &&
+            call.params[0] === accountSessionHash,
+        ),
+        true,
+      )
+    })
+  }
+
+  for (const mutation of mutationPaths) {
+    it(`rejects ${mutation.name} without a session hash`, async () => {
+      const database = mutationDatabase()
+      const result = await request(
+        appWith(database, [], accountTokens()),
+        mutation.path,
+        {
+          method: mutation.method,
+          authorization: `Bearer ${accountToken}`,
+          headers: { 'x-csrf-token': accountCsrfSecret },
+          body: mutation.body,
+        },
+      )
+
+      assert.equal(result.status, 403)
+      assert.equal(result.body.error.code, 'FORBIDDEN')
+      assert.equal(mutation.mutatesWhen(database), false)
+      assert.equal(
+        database.calls.some((call) => call.sql === 'BEGIN'),
+        false,
+      )
+    })
+
+    it(`rejects ${mutation.name} without a CSRF token`, async () => {
+      const database = mutationDatabase()
+      const result = await request(
+        appWith(database, [], accountTokens()),
+        mutation.path,
+        {
+          method: mutation.method,
+          authorization: `Bearer ${accountToken}`,
+          headers: {
+            [ACCOUNT_SESSION_HASH_HEADER]: accountSessionHash,
+          },
+          body: mutation.body,
+        },
+      )
+
+      assert.equal(result.status, 403)
+      assert.equal(result.body.error.code, 'FORBIDDEN')
+      assert.equal(mutation.mutatesWhen(database), false)
+      assert.equal(
+        database.calls.some((call) => call.sql === 'BEGIN'),
+        false,
+      )
+    })
+
+    it(`rejects ${mutation.name} with an unknown session hash`, async () => {
+      const database = mutationDatabase()
+      const result = await request(
+        appWith(database, [], accountTokens()),
+        mutation.path,
+        {
+          method: mutation.method,
+          ...mergeAuth({ sessionHash: otherAccountSessionHash }),
+          body: mutation.body,
+        },
+      )
+
+      assert.equal(result.status, 403)
+      assert.equal(result.body.error.code, 'FORBIDDEN')
+      assert.equal(mutation.mutatesWhen(database), false)
+      assert.equal(
+        database.calls.some((call) => call.sql === 'BEGIN'),
+        false,
+      )
+    })
+
+    it(`rejects ${mutation.name} with CSRF from another session of the same user`, async () => {
+      const database = mutationDatabase()
+      const result = await request(
+        appWith(database, [], accountTokens()),
+        mutation.path,
+        {
+          method: mutation.method,
+          ...mergeAuth({ csrfSecret: otherAccountCsrfSecret }),
+          body: mutation.body,
+        },
+      )
+
+      assert.equal(result.status, 403)
+      assert.equal(result.body.error.code, 'FORBIDDEN')
+      assert.equal(mutation.mutatesWhen(database), false)
+      assert.equal(
+        database.calls.some((call) => call.sql === 'BEGIN'),
+        false,
+      )
+    })
+
+    it(`rejects ${mutation.name} with another user's session hash`, async () => {
+      const database = mutationDatabase(
+        accountSessionRow({
+          id_hash: otherAccountSessionHash,
+          user_id: otherUserId,
+          csrf_token_hash: otherAccountCsrfHash,
+        }),
+      )
+      const result = await request(
+        appWith(database, [], accountTokens()),
+        mutation.path,
+        {
+          method: mutation.method,
+          ...mergeAuth({
+            sessionHash: otherAccountSessionHash,
+            csrfSecret: otherAccountCsrfSecret,
+          }),
+          body: mutation.body,
+        },
+      )
+
+      assert.equal(result.status, 403)
+      assert.equal(result.body.error.code, 'FORBIDDEN')
+      assert.equal(mutation.mutatesWhen(database), false)
+      assert.equal(
+        database.calls.some((call) => call.sql === 'BEGIN'),
+        false,
+      )
+    })
+
+    it(`returns 503 for ${mutation.name} when CSRF verification is unavailable`, async () => {
+      const database = mutationDatabase()
+      const result = await request(
+        appWith(database, [], accountTokens(), {
+          async verifySessionCsrf() {
+            throw new VerifyAccountSessionCsrfError('unavailable')
+          },
+        }),
+        mutation.path,
+        {
+          method: mutation.method,
+          ...mergeAuth(),
+          body: mutation.body,
+        },
+      )
+
+      assert.equal(result.status, 503)
+      assert.equal(result.body.error.code, 'SERVICE_UNAVAILABLE')
+      assert.equal(mutation.mutatesWhen(database), false)
+      assert.equal(
+        database.calls.some((call) => call.sql === 'BEGIN'),
+        false,
+      )
+    })
+
+    it(`keeps 401 for ${mutation.name} with an invalid bearer`, async () => {
+      const database = mutationDatabase()
+      const result = await request(
+        appWith(database, [], accountTokens()),
+        mutation.path,
+        {
+          method: mutation.method,
+          ...mergeAuth({ authorization: 'Bearer wrong-token' }),
+          body: mutation.body,
+        },
+      )
+
+      assert.equal(result.status, 401)
+      assert.equal(result.body.error.code, 'UNAUTHORIZED')
+      assert.equal(mutation.mutatesWhen(database), false)
+      assert.equal(database.calls.length, 0)
+    })
+  }
+
+  it('allows guest cart mutations without account session CSRF', async () => {
+    const database = fakeDatabase(async (sql) => plnCatalog(sql))
+    const added = await request(appWith(database), '/api/v1/cart/items', {
+      method: 'POST',
+      cookie: guestCookie(),
+      body: { productId, quantity: 1 },
+    })
+    const patchDatabase = fakeDatabase(async (sql) => {
+      if (sql.includes('FOR UPDATE OF c')) {
+        return { rows: [{ cart_id: cartId, product_id: productId }] }
+      }
+
+      if (sql.includes('ci.product_id') && !sql.includes('p.name')) {
+        return {
+          rows: [
+            {
+              product_id: productId,
+              quantity: 2,
+              price_amount: '12900',
+              currency: 'PLN',
+            },
+          ],
+        }
+      }
+
+      if (sql.startsWith('UPDATE')) {
+        return { rows: [{ id: itemId }] }
+      }
+
+      return { rows: [{ ...cartLine(), quantity: 3 }] }
+    })
+    const patched = await request(
+      appWith(patchDatabase),
+      `/api/v1/cart/items/${itemId}`,
+      {
+        method: 'PATCH',
+        cookie: guestCookie(),
+        body: { quantity: 3 },
+      },
+    )
+    const deleteDatabase = fakeDatabase(async (sql) => {
+      if (sql.startsWith('DELETE')) {
+        return { rows: [{ id: itemId }] }
+      }
+
+      return { rows: [] }
+    })
+    const removed = await request(
+      appWith(deleteDatabase),
+      `/api/v1/cart/items/${itemId}`,
+      {
+        method: 'DELETE',
+        cookie: guestCookie(),
+      },
+    )
+
+    assert.equal(added.status, 200)
+    assert.equal(patched.status, 200)
+    assert.equal(removed.status, 200)
+    assert.equal(
+      database.calls.some((call) =>
+        call.sql.includes('from public.account_sessions'),
+      ),
+      false,
+    )
+    assert.equal(
+      patchDatabase.calls.some((call) =>
+        call.sql.includes('from public.account_sessions'),
+      ),
+      false,
+    )
+    assert.equal(
+      deleteDatabase.calls.some((call) =>
+        call.sql.includes('from public.account_sessions'),
+      ),
+      false,
     )
   })
 })

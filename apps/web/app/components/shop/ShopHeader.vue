@@ -1,6 +1,10 @@
 <script setup>
 import { onMounted, onUnmounted, ref, watch } from 'vue'
-import { readCart, useCart } from '../../composables/use-cart.js'
+import {
+  isCartUnavailable,
+  readCart,
+  useCart,
+} from '../../composables/use-cart.js'
 import { cartItemCount, onShopCartChange } from './cart-count.js'
 
 const route = useRoute()
@@ -20,6 +24,11 @@ async function refreshCount() {
   const result = await cart.load()
 
   if (!active) {
+    return
+  }
+
+  // Keep the last known count when account cart is temporarily unavailable.
+  if (isCartUnavailable(result)) {
     return
   }
 

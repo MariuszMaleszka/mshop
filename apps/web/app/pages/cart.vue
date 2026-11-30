@@ -1,7 +1,11 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { notifyShopCartChanged } from '../components/shop/cart-count.js'
-import { readCart, useCart } from '../composables/use-cart.js'
+import {
+  isCartUnavailable,
+  readCart,
+  useCart,
+} from '../composables/use-cart.js'
 import { formatAmount } from '../utils/money.js'
 
 definePageMeta({ layout: 'shop' })
@@ -22,7 +26,10 @@ async function load() {
   loading.value = false
 
   if (result.error) {
-    cart.value = null
+    // Unavailable account reads must not wipe a previously loaded cart.
+    if (!isCartUnavailable(result)) {
+      cart.value = null
+    }
     errorMessage.value = result.error.message
     return
   }
