@@ -6,10 +6,13 @@ import {
   sha256Hex,
 } from '../../../api/src/account-session/repository.js'
 import { accountSessionCookieName } from './account-login.js'
+import { verifyCheckoutBinding } from './checkout-binding.js'
 import { readAccountSession } from './read-account-session.js'
 
 const CHECKOUT_TIMEOUT_MS = 8000
 const ACCOUNT_SESSION_HASH_HEADER = 'x-mshop-account-session-hash'
+const CONTEXT_CHANGED_MESSAGE =
+  'Checkout session context changed. Refresh checkout and try again.'
 const ERROR_CODE = /^[A-Z0-9_]{1,64}$/
 
 const UPSTREAM_CODES = {
@@ -30,6 +33,7 @@ export async function placeAccountCheckout({
   referer,
   cookieHeader,
   csrfToken,
+  checkoutBinding,
   idempotencyKey,
   request,
   allowedOrigin,
@@ -79,12 +83,23 @@ export async function placeAccountCheckout({
     }
 
     const sessionHash = sha256Hex(accountCookie.value)
+    const binding = verifyCheckoutBinding({
+      presented: checkoutBinding,
+      sessionHash,
+      bffInternalSecret: runtimeConfig?.bffInternalSecret,
+    })
+
+    if (!binding.ok) {
+      return binding.reason === 'unavailable' ? unavailable() : contextChanged()
+    }
+
     const secrets = [
       session.accessToken,
       session.refreshToken,
       csrfToken,
       accountCookie.value,
       sessionHash,
+      typeof checkoutBinding === 'string' ? checkoutBinding : '',
       typeof cookieHeader === 'string' ? cookieHeader : '',
       runtimeSecret(runtimeConfig),
     ].filter((value) => typeof value === 'string' && value.length > 0)
@@ -268,6 +283,19 @@ function successBody(body) {
 
 function unavailable() {
   return failure(503, 'unavailable')
+}
+
+function contextChanged() {
+  return {
+    status: 409,
+    body: {
+      error: {
+        code: 'CHECKOUT_CONTEXT_CHANGED',
+        message: CONTEXT_CHANGED_MESSAGE,
+        details: [],
+      },
+    },
+  }
 }
 
 function failure(status, code) {

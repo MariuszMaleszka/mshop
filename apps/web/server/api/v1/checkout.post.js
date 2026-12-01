@@ -10,6 +10,7 @@ export default defineEventHandler(async (event) => {
     referer: getRequestHeader(event, 'referer'),
     cookieHeader: getRequestHeader(event, 'cookie'),
     csrfToken: getRequestHeader(event, 'x-csrf-token'),
+    checkoutBinding: getRequestHeader(event, 'x-mshop-checkout-binding'),
     idempotencyKey: getRequestHeader(event, 'idempotency-key'),
     request: event.node?.req,
     allowedOrigin: readAllowedOrigin({

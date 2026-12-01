@@ -1,9 +1,10 @@
 import { buildApiUrl } from '../../composables/use-api.js'
+import { isCheckoutBindingValue } from './checkout-binding.js'
 
 /**
  * Places an account checkout through the Nuxt BFF.
- * Caller supplies csrfSecret and Idempotency-Key; browser never sends Bearer
- * or session hash. Guest cookie is never forwarded. No retry.
+ * Caller supplies csrfSecret, checkoutBinding, and Idempotency-Key; browser
+ * never sends Bearer or session hash. Guest cookie is never forwarded. No retry.
  */
 export async function placeAccountCheckoutFromBff(origin, dependencies = {}) {
   try {
@@ -23,6 +24,10 @@ async function runCheckout(origin, dependencies) {
     dependencies.idempotencyKey.length === 0
   ) {
     return unavailableResult(400, 'VALIDATION_ERROR')
+  }
+
+  if (!isCheckoutBindingValue(dependencies.checkoutBinding)) {
+    return unavailableResult(409, 'CHECKOUT_CONTEXT_CHANGED')
   }
 
   const apiBase = nuxtApiBase(origin)
@@ -48,6 +53,7 @@ async function runCheckout(origin, dependencies) {
     headers: {
       'X-CSRF-Token': dependencies.csrfSecret,
       'Idempotency-Key': dependencies.idempotencyKey,
+      'X-Mshop-Checkout-Binding': dependencies.checkoutBinding,
       'content-type': 'application/json',
     },
     body: JSON.stringify(dependencies.body ?? null),
@@ -196,6 +202,10 @@ function messageFor(code) {
 
   if (code === 'VALIDATION_ERROR') {
     return 'Invalid request data'
+  }
+
+  if (code === 'CHECKOUT_CONTEXT_CHANGED') {
+    return 'Checkout session context changed. Refresh checkout and try again.'
   }
 
   return 'Service unavailable'

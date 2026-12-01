@@ -5,6 +5,7 @@ import { placeAccountCheckoutFromBff } from '../app/modules/checkout/account-che
 
 const origin = 'https://shop.example'
 const csrfSecret = randomBytes(32).toString('base64url')
+const checkoutBinding = `v1.${'C'.repeat(43)}`
 const idempotencyKey = 'checkout-client-key-1'
 const orderId = randomUUID()
 const browserToken = 'browser-bearer-must-not-be-used'
@@ -47,13 +48,14 @@ function input(overrides = {}) {
   return {
     body: checkoutBody(),
     csrfSecret,
+    checkoutBinding,
     idempotencyKey,
     ...overrides,
   }
 }
 
 describe('placeAccountCheckoutFromBff', () => {
-  it('posts body with csrf and idempotency key only', async () => {
+  it('posts body with csrf, checkout binding, and idempotency key', async () => {
     const calls = []
     const result = await placeAccountCheckoutFromBff(origin, {
       ...input(),
@@ -79,12 +81,53 @@ describe('placeAccountCheckoutFromBff', () => {
     assert.deepEqual(calls[0].headers, {
       'X-CSRF-Token': csrfSecret,
       'Idempotency-Key': idempotencyKey,
+      'X-Mshop-Checkout-Binding': checkoutBinding,
       'content-type': 'application/json',
     })
     assert.equal(Object.hasOwn(calls[0].headers, 'authorization'), false)
     assert.equal(Object.hasOwn(calls[0].headers, 'cookie'), false)
     assert.equal(JSON.stringify(calls[0].headers).includes(browserToken), false)
     assert.deepEqual(JSON.parse(calls[0].body), checkoutBody())
+  })
+
+  it('blocks the POST when checkout binding is missing or malformed', async () => {
+    for (const binding of [undefined, '', 'v1.short', 'not-a-binding']) {
+      let calls = 0
+      const result = await placeAccountCheckoutFromBff(origin, {
+        ...input({ checkoutBinding: binding }),
+        async fetch() {
+          calls += 1
+          return Response.json(successBody(), { status: 201 })
+        },
+      })
+
+      assert.equal(result.mode, 'unavailable')
+      assert.equal(result.result.error.code, 'CHECKOUT_CONTEXT_CHANGED')
+      assert.equal(result.result.status, 409)
+      assert.equal(calls, 0)
+    }
+  })
+
+  it('maps 409 CHECKOUT_CONTEXT_CHANGED without treating it as SERVICE_UNAVAILABLE', async () => {
+    const conflict = {
+      error: {
+        code: 'CHECKOUT_CONTEXT_CHANGED',
+        message:
+          'Checkout session context changed. Refresh checkout and try again.',
+        details: [],
+      },
+    }
+    const result = await placeAccountCheckoutFromBff(origin, {
+      ...input(),
+      async fetch() {
+        return Response.json(conflict, { status: 409 })
+      },
+    })
+
+    assert.equal(result.mode, 'account')
+    assert.equal(result.result.status, 409)
+    assert.equal(result.result.error.code, 'CHECKOUT_CONTEXT_CHANGED')
+    assert.notEqual(result.result.error.code, 'SERVICE_UNAVAILABLE')
   })
 
   it('maps BFF code failures without guest mode', async () => {

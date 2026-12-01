@@ -3,6 +3,7 @@ import {
   requireAccountSessionCsrfForMutation,
 } from '../modules/account-login/ensure-session-csrf.js'
 import { placeAccountCheckoutFromBff } from '../modules/checkout/account-checkout-client.js'
+import { isCheckoutBindingValue } from '../modules/checkout/checkout-binding.js'
 import { cartLoadMode, loadCart, readCart } from './use-cart.js'
 import { withGuestSession } from './use-guest-session.js'
 
@@ -194,6 +195,10 @@ export function checkoutErrorMessage(code, status) {
     return 'Dane formularza różnią się od rozpoczętej próby. Rozpocznij nową próbę, jeśli chcesz je wysłać. (CHECKOUT_ATTEMPT_CHANGED)'
   }
 
+  if (code === 'CHECKOUT_CONTEXT_CHANGED') {
+    return 'Kontekst sesji lub koszyka zmienił się. Odśwież checkout i spróbuj ponownie. (CHECKOUT_CONTEXT_CHANGED)'
+  }
+
   if (code === 'CART_EMPTY') {
     return 'Koszyk jest pusty. (CART_EMPTY)'
   }
@@ -215,6 +220,7 @@ export async function submitCheckout({
   createKey = createIdempotencyKey,
   ensureCsrf = ensureAccountSessionCsrf,
   placeAccountCheckout = placeAccountCheckoutFromBff,
+  getPinnedCheckoutContext,
   fetch: fetchImpl,
   timeoutMs,
 } = {}) {
@@ -231,26 +237,25 @@ export async function submitCheckout({
       return { ok: false, code: 'FORM_INVALID', fields: validation.fields }
     }
 
+    const pinned =
+      typeof getPinnedCheckoutContext === 'function'
+        ? getPinnedCheckoutContext()
+        : null
+
+    if (!isPinnedCheckoutContext(pinned)) {
+      return contextChanged()
+    }
+
     const loaded = await loadCartFn()
-
-    if (loaded.error) {
-      return { ok: false, code: loaded.error.code, status: loaded.status }
-    }
-
-    const mode = cartLoadMode(loaded)
-
-    if (mode === 'unavailable') {
-      return {
-        ok: false,
-        code: loaded.error?.code ?? 'SERVICE_UNAVAILABLE',
-        status: loaded.status ?? 503,
-      }
-    }
-
+    const current = readCheckoutContext(loaded)
     const cart = readCart(loaded)
 
-    if (!cart || cart.items.length === 0) {
-      return { ok: false, code: 'CART_EMPTY' }
+    if (
+      !checkoutContextsMatch(pinned, current) ||
+      !cart ||
+      cart.items.length === 0
+    ) {
+      return contextChanged()
     }
 
     const stored = readCheckoutAttempt(storage)
@@ -270,12 +275,13 @@ export async function submitCheckout({
       writeAttempt(storage, { key, payload })
     }
 
-    if (mode === 'account') {
+    if (pinned.mode === 'account') {
       return await submitAccountCheckout({
         origin,
         key,
         payload,
         storage,
+        checkoutBinding: pinned.checkoutBinding,
         ensureCsrf,
         placeAccountCheckout,
         fetchImpl,
@@ -283,7 +289,7 @@ export async function submitCheckout({
       })
     }
 
-    // Guest path only when loader resolved guest (no_account_session).
+    // Guest path only when pinned and current contexts are both guest.
     const result = await withGuestSession(request, () =>
       request('/checkout', {
         method: 'POST',
@@ -302,14 +308,21 @@ export function useCheckout() {
   const api = useApi()
   const origin = useRequestURL().origin
   const gate = { current: false }
+  let pinnedCheckoutContext = null
 
   return {
-    load() {
-      return loadCart(api.request, { origin })
+    async load() {
+      const loaded = await loadCart(api.request, { origin })
+      pinnedCheckoutContext = pinCheckoutContextIfAbsent(
+        pinnedCheckoutContext,
+        loaded,
+      )
+      return loaded
     },
     submit(form) {
       return submitCheckout({
         request: api.request,
+        // Fresh GET only — must not mutate pinnedCheckoutContext.
         loadCart() {
           return loadCart(api.request, { origin })
         },
@@ -317,12 +330,134 @@ export function useCheckout() {
         form,
         gate,
         origin,
+        getPinnedCheckoutContext() {
+          return pinnedCheckoutContext
+        },
       })
     },
     beginNewAttempt() {
+      // Idempotency reset only; keep the pinned checkout context.
       clearCheckoutAttempt(sessionStorage)
     },
   }
+}
+
+/**
+ * Build a pin from a successful nonempty cart load. Returns null when the
+ * load cannot start checkout (error, unavailable, empty, bad binding).
+ */
+export function createPinnedCheckoutContext(loaded) {
+  if (loaded?.error) {
+    return null
+  }
+
+  const mode = cartLoadMode(loaded)
+  const cart = readCart(loaded)
+
+  if (!cart || cart.items.length === 0) {
+    return null
+  }
+
+  if (mode === 'account') {
+    if (!isCheckoutBindingValue(loaded.checkoutBinding)) {
+      return null
+    }
+
+    return {
+      mode: 'account',
+      checkoutBinding: loaded.checkoutBinding,
+    }
+  }
+
+  if (mode === 'guest') {
+    return {
+      mode: 'guest',
+      checkoutBinding: null,
+    }
+  }
+
+  return null
+}
+
+/**
+ * Pin only when none exists yet. Later loads must not replace the pin.
+ */
+export function pinCheckoutContextIfAbsent(existing, loaded) {
+  if (isPinnedCheckoutContext(existing)) {
+    return existing
+  }
+
+  return createPinnedCheckoutContext(loaded)
+}
+
+/**
+ * Current context from a fresh cart GET. Does not require a nonempty cart;
+ * emptiness is checked separately during submit.
+ */
+export function readCheckoutContext(loaded) {
+  if (!loaded || loaded.error) {
+    return null
+  }
+
+  const mode = cartLoadMode(loaded)
+
+  if (mode === 'account') {
+    if (!isCheckoutBindingValue(loaded.checkoutBinding)) {
+      return null
+    }
+
+    return {
+      mode: 'account',
+      checkoutBinding: loaded.checkoutBinding,
+    }
+  }
+
+  if (mode === 'guest') {
+    return {
+      mode: 'guest',
+      checkoutBinding: null,
+    }
+  }
+
+  return null
+}
+
+export function checkoutContextsMatch(pinned, current) {
+  if (!isPinnedCheckoutContext(pinned) || !current) {
+    return false
+  }
+
+  if (pinned.mode !== current.mode) {
+    return false
+  }
+
+  if (pinned.mode === 'guest') {
+    return current.checkoutBinding == null
+  }
+
+  return (
+    pinned.mode === 'account' &&
+    current.mode === 'account' &&
+    pinned.checkoutBinding === current.checkoutBinding &&
+    isCheckoutBindingValue(pinned.checkoutBinding) &&
+    isCheckoutBindingValue(current.checkoutBinding)
+  )
+}
+
+function isPinnedCheckoutContext(value) {
+  if (!value || (value.mode !== 'account' && value.mode !== 'guest')) {
+    return false
+  }
+
+  if (value.mode === 'guest') {
+    return value.checkoutBinding == null
+  }
+
+  return isCheckoutBindingValue(value.checkoutBinding)
+}
+
+function contextChanged() {
+  return { ok: false, code: 'CHECKOUT_CONTEXT_CHANGED', status: 409 }
 }
 
 async function submitAccountCheckout({
@@ -330,6 +465,7 @@ async function submitAccountCheckout({
   key,
   payload,
   storage,
+  checkoutBinding,
   ensureCsrf,
   placeAccountCheckout,
   fetchImpl,
@@ -337,6 +473,10 @@ async function submitAccountCheckout({
 }) {
   if (typeof origin !== 'string' || origin.length === 0) {
     return { ok: false, code: 'SERVICE_UNAVAILABLE', status: 503 }
+  }
+
+  if (!isCheckoutBindingValue(checkoutBinding)) {
+    return contextChanged()
   }
 
   let ensured
@@ -376,6 +516,7 @@ async function submitAccountCheckout({
     body: payload,
     csrfSecret: csrf.csrfSecret,
     idempotencyKey: key,
+    checkoutBinding,
     fetch: fetchImpl,
     timeoutMs,
   })

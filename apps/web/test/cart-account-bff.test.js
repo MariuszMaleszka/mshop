@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { after, describe, it } from 'node:test'
+import { after, afterEach, describe, it } from 'node:test'
 import { sha256Hex } from '../../api/src/account-session/repository.js'
 import { accountSessionCookieName } from '../server/utils/account-login.js'
 import { loadAccountCart } from '../server/utils/cart-account-bff.js'
+import { createCheckoutBinding } from '../server/utils/checkout-binding.js'
 
 const secret = randomBytes(32).toString('base64')
 const sessionId = randomBytes(32).toString('base64url')
+const sessionHash = sha256Hex(sessionId)
+const expectedBinding = createCheckoutBinding({
+  sessionHash,
+  bffInternalSecret: secret,
+})
 const accessToken = 'access-token-value'
 const refreshToken = 'refresh-token-value'
 const userId = randomUUID()
@@ -14,9 +20,12 @@ const apiBase = 'http://127.0.0.1:3001/api/v1'
 const cookieName = accountSessionCookieName(process.env.NODE_ENV)
 const calls = []
 const originalFetch = globalThis.fetch
+const BINDING_FORMAT = /^v1\.[A-Za-z0-9_-]{43}$/
+
+let runtimeSecretValue = secret
 
 globalThis.useRuntimeConfig = () => ({
-  bffInternalSecret: secret,
+  bffInternalSecret: runtimeSecretValue,
   public: { apiBase },
 })
 
@@ -40,14 +49,25 @@ function readySession() {
   }
 }
 
-function cartBody() {
+function cartBody(meta = {}) {
   return {
     data: {
       currency: 'PLN',
       items: [],
       total_amount: 0,
     },
-    meta: {},
+    meta: { ...meta },
+  }
+}
+
+function expectedCartBody(upstreamMeta = {}) {
+  return {
+    data: {
+      currency: 'PLN',
+      items: [],
+      total_amount: 0,
+    },
+    meta: { ...upstreamMeta, checkoutBinding: expectedBinding },
   }
 }
 
@@ -141,6 +161,10 @@ describe('account cart BFF GET', () => {
     globalThis.fetch = originalFetch
   })
 
+  afterEach(() => {
+    runtimeSecretValue = secret
+  })
+
   it('loads the account cart with a server-side bearer and no-store', async () => {
     installFetch()
     const event = eventFor()
@@ -148,7 +172,8 @@ describe('account cart BFF GET', () => {
 
     assert.equal(event.node.res.getHeader('cache-control'), 'no-store')
     assert.equal(event.status, 200)
-    assert.deepEqual(body, cartBody())
+    assert.deepEqual(body, expectedCartBody())
+    assert.match(body.meta.checkoutBinding, BINDING_FORMAT)
     assert.equal(cartCalls().length, 1)
     assert.equal(cartCalls()[0].method, 'GET')
     assert.equal(cartCalls()[0].headers.authorization, `Bearer ${accessToken}`)
@@ -160,6 +185,21 @@ describe('account cart BFF GET', () => {
     hidden(body)
   })
 
+  it('preserves upstream meta fields and leaves data unchanged', async () => {
+    const upstream = cartBody({ source: 'express', note: 'keep' })
+    installFetch({ cartBody: upstream })
+    const result = await loadAccountCart(eventFor())
+
+    assert.equal(result.status, 200)
+    assert.deepEqual(result.body.data, upstream.data)
+    assert.deepEqual(result.body.meta, {
+      source: 'express',
+      note: 'keep',
+      checkoutBinding: expectedBinding,
+    })
+    hidden(result.body)
+  })
+
   it('returns no_account_session when the account cookie is absent', async () => {
     installFetch()
     const event = eventFor({ cookie: null })
@@ -167,6 +207,8 @@ describe('account cart BFF GET', () => {
 
     assert.equal(event.status, 401)
     assert.deepEqual(body, { code: 'no_account_session' })
+    assert.equal(Object.hasOwn(body, 'meta'), false)
+    assert.equal(Object.hasOwn(body, 'checkoutBinding'), false)
     assert.equal(calls.length, 0)
     hidden(body)
   })
@@ -178,10 +220,11 @@ describe('account cart BFF GET', () => {
 
     assert.equal(event.status, 401)
     assert.deepEqual(body, { code: 'invalid_session' })
+    assert.equal(Object.hasOwn(body, 'checkoutBinding'), false)
     assert.equal(cartCalls().length, 0)
   })
 
-  it('maps inspect invalid_session without guest-eligible code', async () => {
+  it('maps inspect invalid_session without guest-eligible code or binding', async () => {
     installFetch({
       inspectStatus: 401,
       inspectBody: { code: 'invalid_session' },
@@ -190,6 +233,18 @@ describe('account cart BFF GET', () => {
 
     assert.equal(result.status, 401)
     assert.deepEqual(result.body, { code: 'invalid_session' })
+    assert.equal(Object.hasOwn(result.body, 'checkoutBinding'), false)
+    assert.equal(cartCalls().length, 0)
+  })
+
+  it('does not emit a binding when the BFF secret is missing', async () => {
+    runtimeSecretValue = ''
+    installFetch()
+    const result = await loadAccountCart(eventFor())
+
+    assert.equal(result.status, 503)
+    assert.deepEqual(result.body, { code: 'unavailable' })
+    assert.equal(Object.hasOwn(result.body, 'checkoutBinding'), false)
     assert.equal(cartCalls().length, 0)
   })
 

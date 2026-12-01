@@ -6,8 +6,12 @@ import {
 } from '../app/modules/account-login/csrf-memory.js'
 import { resetAccountSessionCsrfEnsureForTests } from '../app/modules/account-login/ensure-session-csrf.js'
 import {
+  checkoutContextsMatch,
   checkoutErrorMessage,
   clearCheckoutAttempt,
+  createPinnedCheckoutContext,
+  pinCheckoutContextIfAbsent,
+  readCheckoutContext,
   submitCheckout,
   validateCheckoutForm,
 } from '../app/composables/use-checkout.js'
@@ -18,6 +22,8 @@ import {
 import { resetGuestSession } from '../app/composables/use-guest-session.js'
 
 const sessionCsrfSecret = 'A'.repeat(43)
+const validCheckoutBinding = `v1.${'D'.repeat(43)}`
+const otherCheckoutBinding = `v1.${'E'.repeat(43)}`
 
 const address = {
   street: 'Lipowa',
@@ -75,7 +81,7 @@ function memoryStorage() {
   }
 }
 
-function cartWithItem(mode) {
+function cartWithItem(mode = 'guest', checkoutBinding = validCheckoutBinding) {
   const result = {
     data: {
       data: {
@@ -87,10 +93,13 @@ function cartWithItem(mode) {
     },
     error: null,
     status: 200,
+    mode,
+    checkoutBinding: null,
   }
 
-  if (mode) {
-    result.mode = mode
+  if (mode === 'account') {
+    result.checkoutBinding = checkoutBinding
+    result.data.meta = { checkoutBinding }
   }
 
   return result
@@ -105,6 +114,7 @@ function emptyCart(mode) {
     error: null,
     status: 200,
     mode,
+    checkoutBinding: mode === 'account' ? validCheckoutBinding : null,
   }
 }
 
@@ -114,6 +124,7 @@ function unavailableCart(code = 'INVALID_SESSION', status = 401) {
     error: { code, message: 'Authentication required' },
     status,
     mode: 'unavailable',
+    checkoutBinding: null,
   }
 }
 
@@ -122,6 +133,27 @@ function sessionOk() {
     data: { data: { authenticated: false }, meta: {} },
     error: null,
     status: 200,
+  }
+}
+
+function pinnedGuest() {
+  return { mode: 'guest', checkoutBinding: null }
+}
+
+function pinnedAccount(binding = validCheckoutBinding) {
+  return { mode: 'account', checkoutBinding: binding }
+}
+
+function createKeyCounter(label) {
+  let keys = 0
+  return {
+    createKey() {
+      keys += 1
+      return label
+    },
+    get count() {
+      return keys
+    },
   }
 }
 
@@ -176,28 +208,27 @@ describe('cash checkout', () => {
     assert.equal(Object.hasOwn(result.payload.billing, 'firstName'), false)
   })
 
-  it('does not call checkout for an empty cart', async () => {
+  it('fails closed without a pinned context before any POST', async () => {
     const calls = []
+    const keys = createKeyCounter('no-pin-key')
+    const storage = memoryStorage()
     const result = await submitCheckout({
       request(path) {
         calls.push(path)
         return sessionOk()
       },
-      loadCart: async () => ({
-        data: {
-          data: { currency: 'PLN', total_amount: 0, items: [] },
-          meta: {},
-        },
-        error: null,
-        status: 200,
-      }),
-      storage: memoryStorage(),
+      loadCart: async () => cartWithItem('guest'),
+      storage,
       form: individualForm(),
       gate: { current: false },
+      createKey: keys.createKey,
     })
 
-    assert.equal(result.code, 'CART_EMPTY')
+    assert.equal(result.code, 'CHECKOUT_CONTEXT_CHANGED')
+    assert.equal(result.status, 409)
     assert.deepEqual(calls, [])
+    assert.equal(keys.count, 0)
+    assert.equal(storage.getItem('shop_checkout_attempt'), null)
   })
 
   it('blocks a second submit while the first request is running', async () => {
@@ -214,11 +245,12 @@ describe('cash checkout', () => {
     }
     const input = {
       request,
-      loadCart: async () => cartWithItem(),
+      loadCart: async () => cartWithItem('guest'),
       storage: memoryStorage(),
       form: individualForm(),
       gate,
       createKey: () => 'key-once',
+      getPinnedCheckoutContext: pinnedGuest,
     }
     const first = submitCheckout(input)
 
@@ -257,11 +289,12 @@ describe('cash checkout', () => {
     }
     const input = {
       request,
-      loadCart: async () => cartWithItem(),
+      loadCart: async () => cartWithItem('guest'),
       storage,
       form: individualForm(),
       gate: { current: false },
       createKey: () => 'same-key',
+      getPinnedCheckoutContext: pinnedGuest,
     }
 
     const first = await submitCheckout(input)
@@ -306,10 +339,11 @@ describe('cash checkout', () => {
     }
     const result = await submitCheckout({
       request,
-      loadCart: async () => cartWithItem(),
+      loadCart: async () => cartWithItem('guest'),
       storage,
       form: individualForm(),
       gate: { current: false },
+      getPinnedCheckoutContext: pinnedGuest,
       createKey() {
         keys += 1
         return 'stored-key'
@@ -317,10 +351,11 @@ describe('cash checkout', () => {
     })
     const repeated = await submitCheckout({
       request,
-      loadCart: async () => cartWithItem(),
+      loadCart: async () => cartWithItem('guest'),
       storage,
       form: individualForm(),
       gate: { current: false },
+      getPinnedCheckoutContext: pinnedGuest,
       createKey() {
         keys += 1
         return 'new-key'
@@ -365,11 +400,12 @@ describe('cash checkout', () => {
     }
     const success = await submitCheckout({
       request,
-      loadCart: async () => cartWithItem(),
+      loadCart: async () => cartWithItem('guest'),
       storage,
       form: individualForm(),
       gate: { current: false },
       createKey: () => 'success-key',
+      getPinnedCheckoutContext: pinnedGuest,
     })
 
     assert.equal(success.ok, true)
@@ -387,11 +423,12 @@ describe('cash checkout', () => {
           status: 409,
         }
       },
-      loadCart: async () => cartWithItem(),
+      loadCart: async () => cartWithItem('guest'),
       storage,
       form: individualForm(),
       gate: { current: false },
       createKey: () => 'converted-key',
+      getPinnedCheckoutContext: pinnedGuest,
     })
     clearCheckoutAttempt(storage)
     const stored = {
@@ -406,16 +443,340 @@ describe('cash checkout', () => {
         blockedCalls.push(path)
         return sessionOk()
       },
-      loadCart: async () => cartWithItem(),
+      loadCart: async () => cartWithItem('guest'),
       storage,
       form: individualForm(),
       gate: { current: false },
       createKey: () => 'should-not-run',
+      getPinnedCheckoutContext: pinnedGuest,
     })
 
     assert.equal(converted.code, 'CART_CONVERTED')
     assert.equal(blocked.code, 'CART_CONVERTED')
     assert.deepEqual(blockedCalls, [])
+  })
+})
+
+describe('checkout context pin lifecycle', () => {
+  beforeEach(() => {
+    resetGuestSession()
+    clearAllCsrfMemory()
+    resetAccountSessionCsrfEnsureForTests()
+  })
+
+  it('pins only a successful nonempty account or guest load', () => {
+    assert.deepEqual(
+      createPinnedCheckoutContext(cartWithItem('account')),
+      pinnedAccount(),
+    )
+    assert.deepEqual(
+      createPinnedCheckoutContext(cartWithItem('guest')),
+      pinnedGuest(),
+    )
+    assert.equal(createPinnedCheckoutContext(emptyCart('account')), null)
+    assert.equal(createPinnedCheckoutContext(emptyCart('guest')), null)
+    assert.equal(createPinnedCheckoutContext(unavailableCart()), null)
+    assert.equal(
+      createPinnedCheckoutContext(cartWithItem('account', null)),
+      null,
+    )
+  })
+
+  it('does not replace an existing pin on later loads', () => {
+    const first = createPinnedCheckoutContext(cartWithItem('account'))
+    const kept = pinCheckoutContextIfAbsent(
+      first,
+      cartWithItem('account', otherCheckoutBinding),
+    )
+    const guestAttempt = pinCheckoutContextIfAbsent(
+      first,
+      cartWithItem('guest'),
+    )
+
+    assert.deepEqual(kept, first)
+    assert.deepEqual(guestAttempt, first)
+    assert.equal(kept.checkoutBinding, validCheckoutBinding)
+  })
+
+  it('keeps pin A when submit sees binding B and blocks both POSTs', async () => {
+    rememberSessionCsrf(sessionCsrfSecret)
+    let pinned = createPinnedCheckoutContext(cartWithItem('account'))
+    const places = []
+    const guestCalls = []
+    const keys = createKeyCounter('a-to-b-key')
+    const storage = memoryStorage()
+    const result = await submitCheckout({
+      request(path) {
+        guestCalls.push(path)
+        return sessionOk()
+      },
+      loadCart: async () => cartWithItem('account', otherCheckoutBinding),
+      storage,
+      form: individualForm(),
+      gate: { current: false },
+      origin: 'https://shop.example',
+      createKey: keys.createKey,
+      getPinnedCheckoutContext: () => pinned,
+      async ensureCsrf() {
+        return { ok: true, status: 200, reused: true }
+      },
+      async placeAccountCheckout() {
+        places.push(true)
+        return {
+          mode: 'account',
+          result: {
+            data: { data: { id: '1' }, meta: {} },
+            error: null,
+            status: 201,
+          },
+        }
+      },
+    })
+
+    assert.deepEqual(pinned, pinnedAccount())
+    assert.equal(result.code, 'CHECKOUT_CONTEXT_CHANGED')
+    assert.equal(result.status, 409)
+    assert.deepEqual(places, [])
+    assert.deepEqual(guestCalls, [])
+    assert.equal(keys.count, 0)
+    assert.equal(storage.getItem('shop_checkout_attempt'), null)
+  })
+
+  it('treats a new session of the same user like A→B', async () => {
+    const places = []
+    const guestCalls = []
+    const result = await submitCheckout({
+      request(path) {
+        guestCalls.push(path)
+        return sessionOk()
+      },
+      loadCart: async () => cartWithItem('account', otherCheckoutBinding),
+      storage: memoryStorage(),
+      form: individualForm(),
+      gate: { current: false },
+      origin: 'https://shop.example',
+      createKey: () => 'same-user-new-session',
+      getPinnedCheckoutContext: () => pinnedAccount(),
+      async placeAccountCheckout() {
+        places.push(true)
+        return { mode: 'unavailable', result: { status: 503 } }
+      },
+    })
+
+    assert.equal(result.code, 'CHECKOUT_CONTEXT_CHANGED')
+    assert.deepEqual(places, [])
+    assert.deepEqual(guestCalls, [])
+  })
+
+  it('continues with the current cart when the pinned binding is unchanged', async () => {
+    rememberSessionCsrf(sessionCsrfSecret)
+    const places = []
+    const changedCart = cartWithItem('account')
+    changedCart.data.data.items = [
+      { id: 'item-1', quantity: 1 },
+      { id: 'item-2', quantity: 3 },
+    ]
+    changedCart.data.data.total_amount = 9999
+
+    const result = await submitCheckout({
+      request() {
+        throw new Error('guest Express must not run')
+      },
+      loadCart: async () => changedCart,
+      storage: memoryStorage(),
+      form: individualForm(),
+      gate: { current: false },
+      origin: 'https://shop.example',
+      createKey: () => 'same-binding-key',
+      getPinnedCheckoutContext: () => pinnedAccount(),
+      async ensureCsrf() {
+        return { ok: true, status: 200, reused: true }
+      },
+      async placeAccountCheckout(_origin, options) {
+        places.push(options)
+        return {
+          mode: 'account',
+          result: {
+            data: {
+              data: { id: '11111111-1111-4111-8111-111111111111' },
+              meta: {},
+            },
+            error: null,
+            status: 201,
+          },
+        }
+      },
+    })
+
+    assert.equal(result.ok, true)
+    assert.equal(places.length, 1)
+    assert.equal(places[0].checkoutBinding, validCheckoutBinding)
+    assert.equal(places[0].idempotencyKey, 'same-binding-key')
+  })
+
+  it('blocks account→guest without guest POST', async () => {
+    const places = []
+    const guestCalls = []
+    const keys = createKeyCounter('account-to-guest')
+    const result = await submitCheckout({
+      request(path) {
+        guestCalls.push(path)
+        return sessionOk()
+      },
+      loadCart: async () => cartWithItem('guest'),
+      storage: memoryStorage(),
+      form: individualForm(),
+      gate: { current: false },
+      origin: 'https://shop.example',
+      createKey: keys.createKey,
+      getPinnedCheckoutContext: () => pinnedAccount(),
+      async placeAccountCheckout() {
+        places.push(true)
+        return { mode: 'unavailable', result: { status: 503 } }
+      },
+    })
+
+    assert.equal(result.code, 'CHECKOUT_CONTEXT_CHANGED')
+    assert.deepEqual(places, [])
+    assert.deepEqual(guestCalls, [])
+    assert.equal(keys.count, 0)
+  })
+
+  it('blocks guest→account without account POST', async () => {
+    const places = []
+    const guestCalls = []
+    const result = await submitCheckout({
+      request(path) {
+        guestCalls.push(path)
+        return sessionOk()
+      },
+      loadCart: async () => cartWithItem('account'),
+      storage: memoryStorage(),
+      form: individualForm(),
+      gate: { current: false },
+      origin: 'https://shop.example',
+      createKey: () => 'guest-to-account',
+      getPinnedCheckoutContext: pinnedGuest,
+      async placeAccountCheckout() {
+        places.push(true)
+        return { mode: 'unavailable', result: { status: 503 } }
+      },
+    })
+
+    assert.equal(result.code, 'CHECKOUT_CONTEXT_CHANGED')
+    assert.deepEqual(places, [])
+    assert.deepEqual(guestCalls, [])
+  })
+
+  it('allows guest→guest checkout without a binding header', async () => {
+    const checkouts = []
+    const result = await submitCheckout({
+      async request(path, options) {
+        if (path === '/session/guest') {
+          return sessionOk()
+        }
+        checkouts.push({
+          path,
+          key: options.headers['Idempotency-Key'],
+          headers: options.headers,
+        })
+        return {
+          data: {
+            data: { id: '22222222-2222-4222-8222-222222222222' },
+            meta: {},
+          },
+          error: null,
+          status: 201,
+        }
+      },
+      loadCart: async () => cartWithItem('guest'),
+      storage: memoryStorage(),
+      form: individualForm(),
+      gate: { current: false },
+      origin: 'https://shop.example',
+      createKey: () => 'guest-key',
+      getPinnedCheckoutContext: pinnedGuest,
+      async placeAccountCheckout() {
+        throw new Error('account checkout must not run')
+      },
+    })
+
+    assert.equal(result.ok, true)
+    assert.equal(checkouts.length, 1)
+    assert.equal(checkouts[0].path, '/checkout')
+    assert.equal(checkouts[0].key, 'guest-key')
+    assert.equal(
+      Object.hasOwn(checkouts[0].headers, 'X-Mshop-Checkout-Binding'),
+      false,
+    )
+  })
+
+  it('keeps the pin when a fresh GET errors or returns an empty cart', async () => {
+    const pinned = pinnedAccount()
+    const places = []
+    const guestCalls = []
+    const keys = createKeyCounter('fresh-fail')
+
+    for (const loaded of [
+      unavailableCart('SERVICE_UNAVAILABLE', 503),
+      emptyCart('account'),
+    ]) {
+      const result = await submitCheckout({
+        request(path) {
+          guestCalls.push(path)
+          return sessionOk()
+        },
+        loadCart: async () => loaded,
+        storage: memoryStorage(),
+        form: individualForm(),
+        gate: { current: false },
+        origin: 'https://shop.example',
+        createKey: keys.createKey,
+        getPinnedCheckoutContext: () => pinned,
+        async placeAccountCheckout() {
+          places.push(true)
+          return { mode: 'unavailable', result: { status: 503 } }
+        },
+      })
+
+      assert.equal(result.code, 'CHECKOUT_CONTEXT_CHANGED')
+      assert.deepEqual(pinned, pinnedAccount())
+    }
+
+    assert.deepEqual(places, [])
+    assert.deepEqual(guestCalls, [])
+    assert.equal(keys.count, 0)
+  })
+
+  it('matches contexts only when mode and binding agree', () => {
+    assert.equal(
+      checkoutContextsMatch(
+        pinnedAccount(),
+        readCheckoutContext(cartWithItem('account')),
+      ),
+      true,
+    )
+    assert.equal(
+      checkoutContextsMatch(
+        pinnedAccount(),
+        readCheckoutContext(cartWithItem('account', otherCheckoutBinding)),
+      ),
+      false,
+    )
+    assert.equal(
+      checkoutContextsMatch(
+        pinnedAccount(),
+        readCheckoutContext(cartWithItem('guest')),
+      ),
+      false,
+    )
+    assert.equal(
+      checkoutContextsMatch(
+        pinnedGuest(),
+        readCheckoutContext(cartWithItem('guest')),
+      ),
+      true,
+    )
   })
 })
 
@@ -426,7 +787,7 @@ describe('account-aware checkout routing', () => {
     resetAccountSessionCsrfEnsureForTests()
   })
 
-  it('posts account checkout through the BFF with csrf and idempotency key', async () => {
+  it('posts account checkout through the BFF with csrf, pinned binding, and idempotency key', async () => {
     rememberSessionCsrf(sessionCsrfSecret)
     const places = []
     const guestCalls = []
@@ -441,6 +802,7 @@ describe('account-aware checkout routing', () => {
       gate: { current: false },
       origin: 'https://shop.example',
       createKey: () => 'account-key',
+      getPinnedCheckoutContext: () => pinnedAccount(),
       async ensureCsrf() {
         return { ok: true, status: 200, reused: true }
       },
@@ -466,78 +828,55 @@ describe('account-aware checkout routing', () => {
     assert.equal(places[0].origin, 'https://shop.example')
     assert.equal(places[0].options.csrfSecret, sessionCsrfSecret)
     assert.equal(places[0].options.idempotencyKey, 'account-key')
+    assert.equal(places[0].options.checkoutBinding, validCheckoutBinding)
     assert.equal(places[0].options.body.paymentMethod, 'cash')
     assert.deepEqual(guestCalls, [])
   })
 
-  it('uses guest Express checkout only for no_account_session mode', async () => {
-    const checkouts = []
+  it('maps server CHECKOUT_CONTEXT_CHANGED and keeps a dedicated UI message', async () => {
+    rememberSessionCsrf(sessionCsrfSecret)
     const result = await submitCheckout({
-      async request(path, options) {
-        if (path === '/session/guest') {
-          return sessionOk()
-        }
-        checkouts.push({
-          path,
-          key: options.headers['Idempotency-Key'],
-        })
-        return {
-          data: {
-            data: { id: '22222222-2222-4222-8222-222222222222' },
-            meta: {},
-          },
-          error: null,
-          status: 201,
-        }
+      request() {
+        return sessionOk()
       },
-      loadCart: async () => cartWithItem('guest'),
+      loadCart: async () => cartWithItem('account'),
       storage: memoryStorage(),
       form: individualForm(),
       gate: { current: false },
       origin: 'https://shop.example',
-      createKey: () => 'guest-key',
+      createKey: () => 'context-key',
+      getPinnedCheckoutContext: () => pinnedAccount(),
+      async ensureCsrf() {
+        return { ok: true, status: 200, reused: true }
+      },
       async placeAccountCheckout() {
-        throw new Error('account checkout must not run')
+        return {
+          mode: 'account',
+          result: {
+            data: null,
+            error: {
+              code: 'CHECKOUT_CONTEXT_CHANGED',
+              message: 'Checkout session context changed',
+            },
+            status: 409,
+          },
+        }
       },
     })
 
-    assert.equal(result.ok, true)
-    assert.equal(checkouts.length, 1)
-    assert.equal(checkouts[0].path, '/checkout')
-    assert.equal(checkouts[0].key, 'guest-key')
-  })
-
-  it('does not guest-checkout after invalid_session or unavailable loads', async () => {
-    for (const loaded of [
-      unavailableCart('INVALID_SESSION', 401),
-      unavailableCart('FORBIDDEN', 403),
-      unavailableCart('RATE_LIMITED', 429),
-      unavailableCart('SERVICE_UNAVAILABLE', 503),
-    ]) {
-      const guestCalls = []
-      const places = []
-      const result = await submitCheckout({
-        request(path) {
-          guestCalls.push(path)
-          return sessionOk()
-        },
-        loadCart: async () => loaded,
-        storage: memoryStorage(),
-        form: individualForm(),
-        gate: { current: false },
-        origin: 'https://shop.example',
-        createKey: () => 'blocked-key',
-        async placeAccountCheckout() {
-          places.push(true)
-          return { mode: 'unavailable', result: loaded }
-        },
-      })
-
-      assert.equal(result.ok, false)
-      assert.equal(result.code, loaded.error.code)
-      assert.deepEqual(guestCalls, [])
-      assert.deepEqual(places, [])
-    }
+    assert.equal(result.ok, false)
+    assert.equal(result.code, 'CHECKOUT_CONTEXT_CHANGED')
+    assert.equal(result.status, 409)
+    assert.match(
+      checkoutErrorMessage(result.code, result.status),
+      /CHECKOUT_CONTEXT_CHANGED/,
+    )
+    assert.equal(
+      checkoutErrorMessage(result.code, result.status).includes(
+        'SERVICE_UNAVAILABLE',
+      ),
+      false,
+    )
   })
 
   it('does not guest-checkout when account CSRF is missing after ensure', async () => {
@@ -555,6 +894,7 @@ describe('account-aware checkout routing', () => {
       gate: { current: false },
       origin: 'https://shop.example',
       createKey: () => 'csrf-missing-key',
+      getPinnedCheckoutContext: () => pinnedAccount(),
       async ensureCsrf() {
         return { ok: true, status: 200 }
       },
@@ -591,6 +931,7 @@ describe('account-aware checkout routing', () => {
       gate: { current: false },
       origin: 'https://shop.example',
       createKey: () => 'account-retry-key',
+      getPinnedCheckoutContext: () => pinnedAccount(),
       async ensureCsrf() {
         return { ok: true, status: 200, reused: true }
       },
@@ -619,33 +960,6 @@ describe('account-aware checkout routing', () => {
     )
   })
 
-  it('treats empty account and guest carts as CART_EMPTY without posting', async () => {
-    for (const mode of ['account', 'guest']) {
-      const guestCalls = []
-      const places = []
-      const result = await submitCheckout({
-        request(path) {
-          guestCalls.push(path)
-          return sessionOk()
-        },
-        loadCart: async () => emptyCart(mode),
-        storage: memoryStorage(),
-        form: individualForm(),
-        gate: { current: false },
-        origin: 'https://shop.example',
-        createKey: () => 'empty-key',
-        async placeAccountCheckout() {
-          places.push(true)
-          return { mode: 'unavailable', result: { status: 503 } }
-        },
-      })
-
-      assert.equal(result.code, 'CART_EMPTY')
-      assert.deepEqual(guestCalls, [])
-      assert.deepEqual(places, [])
-    }
-  })
-
   it('posts account checkout after a mocked login merge using account cart data', async () => {
     rememberSessionCsrf(sessionCsrfSecret)
     const places = []
@@ -659,11 +973,12 @@ describe('account-aware checkout routing', () => {
             { id: 'account-only', product_id: 'p2', quantity: 1 },
           ],
         },
-        meta: {},
+        meta: { checkoutBinding: validCheckoutBinding },
       },
       error: null,
       status: 200,
       mode: 'account',
+      checkoutBinding: validCheckoutBinding,
     }
     const result = await submitCheckout({
       request() {
@@ -675,6 +990,7 @@ describe('account-aware checkout routing', () => {
       gate: { current: false },
       origin: 'https://shop.example',
       createKey: () => 'merged-key',
+      getPinnedCheckoutContext: () => pinnedAccount(),
       async ensureCsrf() {
         return { ok: true, status: 200, reused: true }
       },
@@ -697,6 +1013,7 @@ describe('account-aware checkout routing', () => {
     assert.equal(result.ok, true)
     assert.equal(places.length, 1)
     assert.equal(places[0].idempotencyKey, 'merged-key')
+    assert.equal(places[0].checkoutBinding, validCheckoutBinding)
     assert.equal(places[0].body.email, 'anna@example.com')
   })
 

@@ -4,6 +4,7 @@ import { describe, it } from 'node:test'
 import { sha256Hex } from '../../api/src/account-session/repository.js'
 import { accountSessionCookieName } from '../server/utils/account-login.js'
 import { placeAccountCheckout } from '../server/utils/checkout-account-bff.js'
+import { createCheckoutBinding } from '../server/utils/checkout-binding.js'
 
 const allowed = 'https://shop.example'
 const secret = randomBytes(32).toString('base64')
@@ -17,8 +18,20 @@ const guestId = randomBytes(32).toString('hex')
 const apiBase = 'http://127.0.0.1:3001/api/v1'
 const cookieName = accountSessionCookieName('test')
 const sessionHash = sha256Hex(sessionId)
+const checkoutBinding = createCheckoutBinding({
+  sessionHash,
+  bffInternalSecret: secret,
+})
 const idempotencyKey = 'checkout-key-account-1'
 const orderId = '99999999-9999-4999-8999-999999999999'
+const contextChanged = {
+  error: {
+    code: 'CHECKOUT_CONTEXT_CHANGED',
+    message:
+      'Checkout session context changed. Refresh checkout and try again.',
+    details: [],
+  },
+}
 
 function request(remoteAddress = '203.0.113.10') {
   return {
@@ -94,6 +107,7 @@ function input(overrides = {}) {
   return {
     origin: allowed,
     csrfToken: csrfSecret,
+    checkoutBinding,
     idempotencyKey,
     allowedOrigin: allowed,
     runtimeConfig: {
@@ -167,6 +181,14 @@ function assertHidden(body) {
   assert.equal(visible.includes(browserToken), false)
 }
 
+function assertContextChanged(result, bridge) {
+  assert.equal(result.status, 409)
+  assert.deepEqual(result.body, contextChanged)
+  assert.equal(checkoutCalls(bridge.calls).length, 0)
+  assertHidden(result.body)
+  assert.equal(JSON.stringify(result.body).includes(checkoutBinding), false)
+}
+
 describe('placeAccountCheckout', () => {
   it('posts with inspect bearer, session hash, csrf, body, and idempotency key', async () => {
     const bridge = transport()
@@ -200,6 +222,131 @@ describe('placeAccountCheckout', () => {
     assert.deepEqual(JSON.parse(calls[0].body), checkoutBody())
     assert.equal(result.status, 201)
     assert.deepEqual(result.body, successBody())
+    assertHidden(result.body)
+  })
+
+  it('rejects a missing checkout binding before Express', async () => {
+    const bridge = transport()
+    const result = await placeAccountCheckout({
+      ...input({ checkoutBinding: undefined }),
+      fetchImpl: bridge.fetch,
+    })
+
+    assertContextChanged(result, bridge)
+  })
+
+  it('rejects a malformed checkout binding with 409 and no 500', async () => {
+    const bridge = transport()
+    const result = await placeAccountCheckout({
+      ...input({ checkoutBinding: 'v1.not-valid!!!' }),
+      fetchImpl: bridge.fetch,
+    })
+
+    assertContextChanged(result, bridge)
+  })
+
+  it('rejects a truncated or tampered checkout binding before Express', async () => {
+    const truncatedBridge = transport()
+    const truncated = await placeAccountCheckout({
+      ...input({ checkoutBinding: checkoutBinding.slice(0, -1) }),
+      fetchImpl: truncatedBridge.fetch,
+    })
+    const tamperedBridge = transport()
+    const flipped = `${checkoutBinding.slice(0, -1)}${
+      checkoutBinding.endsWith('A') ? 'B' : 'A'
+    }`
+    const tampered = await placeAccountCheckout({
+      ...input({ checkoutBinding: flipped }),
+      fetchImpl: tamperedBridge.fetch,
+    })
+
+    assertContextChanged(truncated, truncatedBridge)
+    assertContextChanged(tampered, tamperedBridge)
+  })
+
+  it('rejects a binding from session A when the cookie is session B', async () => {
+    const otherSessionId = randomBytes(32).toString('base64url')
+    const otherBinding = createCheckoutBinding({
+      sessionHash: sha256Hex(otherSessionId),
+      bffInternalSecret: secret,
+    })
+    const bridge = transport()
+    const result = await placeAccountCheckout({
+      ...input({ checkoutBinding: otherBinding }),
+      fetchImpl: bridge.fetch,
+    })
+
+    assertContextChanged(result, bridge)
+  })
+
+  it('rejects a binding after the same user opens a new session', async () => {
+    const newSessionId = randomBytes(32).toString('base64url')
+    const staleBinding = checkoutBinding
+    const bridge = transport()
+    const result = await placeAccountCheckout({
+      ...input({
+        cookieHeader: `${cookieName}=${newSessionId}`,
+        checkoutBinding: staleBinding,
+        request: {
+          ...request(),
+          headers: { cookie: `${cookieName}=${newSessionId}` },
+        },
+      }),
+      fetchImpl: bridge.fetch,
+    })
+
+    assertContextChanged(result, bridge)
+  })
+
+  it('accepts the same binding after refresh tokens or CSRF rotation', async () => {
+    const rotatedAccess = 'rotated-access-token'
+    const rotatedRefresh = 'rotated-refresh-token'
+    const rotatedCsrf = randomBytes(32).toString('base64url')
+    const bridge = transport({
+      inspectBody: {
+        status: 'ready',
+        userId,
+        accessToken: rotatedAccess,
+        refreshToken: rotatedRefresh,
+        keyVersion: 1,
+      },
+    })
+    const result = await placeAccountCheckout({
+      ...input({ csrfToken: rotatedCsrf }),
+      fetchImpl: bridge.fetch,
+    })
+    const calls = checkoutCalls(bridge.calls)
+
+    assert.equal(result.status, 201)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].headers.authorization, `Bearer ${rotatedAccess}`)
+    assert.equal(calls[0].headers['x-csrf-token'], rotatedCsrf)
+    assert.equal(calls[0].headers['x-mshop-account-session-hash'], sessionHash)
+    assertHidden(result.body)
+  })
+
+  it('does not skip binding verification when the BFF secret is missing', async () => {
+    const bridge = transport()
+    const result = await placeAccountCheckout({
+      ...input({
+        runtimeConfig: {
+          bffInternalSecret: '',
+          public: { apiBase },
+        },
+        readSession: async () => ({
+          ok: true,
+          userId,
+          accessToken,
+          refreshToken,
+          keyVersion: 1,
+        }),
+      }),
+      fetchImpl: bridge.fetch,
+    })
+
+    assert.equal(result.status, 503)
+    assert.deepEqual(result.body, { code: 'unavailable' })
+    assert.equal(checkoutCalls(bridge.calls).length, 0)
     assertHidden(result.body)
   })
 

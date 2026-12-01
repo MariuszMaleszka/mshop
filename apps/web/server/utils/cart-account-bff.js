@@ -1,6 +1,8 @@
 import { buildApiUrl } from '../../app/composables/use-api.js'
 import { readCookieValue } from '../../app/modules/request-source/read-cookie.js'
+import { sha256Hex } from '../../../api/src/account-session/repository.js'
 import { accountSessionCookieName } from './account-login.js'
+import { createCheckoutBinding } from './checkout-binding.js'
 import { readAccountSession } from './read-account-session.js'
 
 const CART_TIMEOUT_MS = 8000
@@ -47,13 +49,26 @@ export async function loadAccountCart(event, options = {}) {
       return mapSessionFailure(session.code)
     }
 
+    const sessionHash = sha256Hex(parsed.value)
+    const checkoutBinding = createCheckoutBinding({
+      sessionHash,
+      bffInternalSecret: runtimeConfig?.bffInternalSecret,
+    })
+
+    if (!checkoutBinding) {
+      return unavailable()
+    }
+
     return await readUpstreamCart({
       fetchImpl,
       timeoutMs: options.timeoutMs,
       accessToken: session.accessToken,
+      checkoutBinding,
       secrets: [
         session.accessToken,
         session.refreshToken,
+        sessionHash,
+        parsed.value,
         typeof cookieHeader === 'string' ? cookieHeader : '',
         runtimeSecret(runtimeConfig),
       ].filter((value) => typeof value === 'string' && value.length > 0),
@@ -68,6 +83,7 @@ async function readUpstreamCart({
   fetchImpl,
   timeoutMs = CART_TIMEOUT_MS,
   accessToken,
+  checkoutBinding,
   secrets,
   apiBase,
 }) {
@@ -113,7 +129,7 @@ async function readUpstreamCart({
   }
 
   if (response.status === 200) {
-    return successBody(body)
+    return successBody(body, checkoutBinding)
   }
 
   return mapUpstreamError(response.status, body)
@@ -157,8 +173,10 @@ function mapUpstreamError(status, body) {
   return unavailable()
 }
 
-function successBody(body) {
+function successBody(body, checkoutBinding) {
   if (
+    typeof checkoutBinding !== 'string' ||
+    checkoutBinding.length === 0 ||
     !isPlainObject(body) ||
     Object.keys(body).length !== 2 ||
     !Object.hasOwn(body, 'data') ||
@@ -172,7 +190,10 @@ function successBody(body) {
 
   return {
     status: 200,
-    body: { data: body.data, meta: body.meta },
+    body: {
+      data: body.data,
+      meta: { ...body.meta, checkoutBinding },
+    },
   }
 }
 

@@ -32,13 +32,16 @@ const guestCart = {
   status: 200,
 }
 
+const validBinding = `v1.${'A'.repeat(43)}`
+const otherBinding = `v1.${'B'.repeat(43)}`
+
 const accountCart = {
   data: {
     currency: 'PLN',
     items: [{ id: 'a1', quantity: 2 }],
     total_amount: 2,
   },
-  meta: {},
+  meta: { checkoutBinding: validBinding },
 }
 
 const emptyAccountCart = {
@@ -47,7 +50,7 @@ const emptyAccountCart = {
     items: [],
     total_amount: 0,
   },
-  meta: {},
+  meta: { checkoutBinding: validBinding },
 }
 
 function json(status, body) {
@@ -81,8 +84,73 @@ describe('account cart client and useCart load router', () => {
       null,
     )
     assert.deepEqual(readCart(loaded.result).items, accountCart.data.items)
+    assert.equal(loaded.checkoutBinding, validBinding)
     assert.equal(JSON.stringify(loaded).includes(accessToken), false)
     assert.equal(JSON.stringify(loaded).includes(sessionHash), false)
+  })
+
+  it('reads only a strictly formatted checkoutBinding from meta', async () => {
+    const missing = await loadAccountCartFromBff(origin, {
+      fetch: async () =>
+        json(200, {
+          data: accountCart.data,
+          meta: {},
+        }),
+    })
+    const malformed = await loadAccountCartFromBff(origin, {
+      fetch: async () =>
+        json(200, {
+          data: accountCart.data,
+          meta: { checkoutBinding: 'v1.not-valid' },
+        }),
+    })
+    const valid = await loadAccountCartFromBff(origin, {
+      fetch: async () => json(200, accountCart),
+    })
+
+    assert.equal(missing.mode, 'account')
+    assert.equal(missing.checkoutBinding, null)
+    assert.equal(malformed.mode, 'account')
+    assert.equal(malformed.checkoutBinding, null)
+    assert.equal(valid.checkoutBinding, validBinding)
+  })
+
+  it('replaces checkoutBinding on each account load and clears on guest or error', async () => {
+    resetGuestSession()
+    const request = async (path) => {
+      if (path === '/session/guest') {
+        return sessionOk
+      }
+      return guestCart
+    }
+
+    const first = await loadCart(request, {
+      origin,
+      fetch: async () => json(200, accountCart),
+    })
+    const replaced = await loadCart(request, {
+      origin,
+      fetch: async () =>
+        json(200, {
+          data: accountCart.data,
+          meta: { checkoutBinding: otherBinding },
+        }),
+    })
+    const guest = await loadCart(request, {
+      origin,
+      fetch: async () => json(401, { code: 'no_account_session' }),
+    })
+    const failed = await loadCart(request, {
+      origin,
+      fetch: async () => json(503, { code: 'unavailable' }),
+    })
+
+    assert.equal(first.checkoutBinding, validBinding)
+    assert.equal(replaced.checkoutBinding, otherBinding)
+    assert.equal(guest.mode, 'guest')
+    assert.equal(guest.checkoutBinding, null)
+    assert.equal(failed.mode, 'unavailable')
+    assert.equal(failed.checkoutBinding, null)
   })
 
   it('treats an empty account cart as account mode, not unavailable', async () => {

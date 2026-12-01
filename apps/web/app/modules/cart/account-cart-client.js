@@ -1,4 +1,5 @@
 import { buildApiUrl } from '../../composables/use-api.js'
+import { readCheckoutBinding } from '../checkout/checkout-binding.js'
 
 const GUEST_ELIGIBLE = new Set(['no_account_session'])
 const MUTATION_METHODS = new Set(['POST', 'PATCH', 'DELETE'])
@@ -155,6 +156,7 @@ async function exchange(fetchImpl, url, init, dependencies) {
 
     return {
       mode: 'account',
+      checkoutBinding: readCheckoutBinding(body.meta),
       result: {
         data: body,
         error: null,

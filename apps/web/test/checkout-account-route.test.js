@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { after, describe, it } from 'node:test'
 import { sha256Hex } from '../../api/src/account-session/repository.js'
 import { accountSessionCookieName } from '../server/utils/account-login.js'
+import { createCheckoutBinding } from '../server/utils/checkout-binding.js'
 
 const allowed = 'https://shop.example'
 const secret = randomBytes(32).toString('base64')
@@ -16,6 +17,10 @@ const guestId = randomBytes(32).toString('hex')
 const apiBase = 'http://127.0.0.1:3001/api/v1'
 const cookieName = accountSessionCookieName(process.env.NODE_ENV)
 const sessionHash = sha256Hex(sessionId)
+const checkoutBinding = createCheckoutBinding({
+  sessionHash,
+  bffInternalSecret: secret,
+})
 const idempotencyKey = 'checkout-route-key-1'
 const orderId = '99999999-9999-4999-8999-999999999999'
 const state = {
@@ -115,6 +120,7 @@ function createEvent(headers = {}, extras = {}) {
           origin: allowed,
           cookie: `${cookieName}=${sessionId}; shop_guest_session=${guestId}`,
           'x-csrf-token': csrfSecret,
+          'x-mshop-checkout-binding': checkoutBinding,
           'idempotency-key': idempotencyKey,
           authorization: `Bearer ${browserToken}`,
           ...headers,

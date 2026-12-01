@@ -8,6 +8,7 @@ import {
   loadAccountCartFromBff,
   mutateAccountCartFromBff,
 } from '../modules/cart/account-cart-client.js'
+import { isCheckoutBindingValue } from '../modules/checkout/checkout-binding.js'
 import { withGuestSession } from './use-guest-session.js'
 
 export async function loadCart(request, options = {}) {
@@ -18,7 +19,7 @@ export async function loadCart(request, options = {}) {
     })
 
     if (account.mode === 'account') {
-      return withMode(account.result, 'account')
+      return withMode(account.result, 'account', account.checkoutBinding)
     }
 
     if (account.mode === 'unavailable') {
@@ -290,13 +291,14 @@ function unavailableMessage(code) {
   return 'Service unavailable'
 }
 
-function withMode(result, mode) {
+function withMode(result, mode, checkoutBinding = null) {
   if (!result || typeof result !== 'object') {
     return {
       data: null,
       error: { code: 'SERVICE_UNAVAILABLE', message: 'Service unavailable' },
       status: 503,
       mode: 'unavailable',
+      checkoutBinding: null,
     }
   }
 
@@ -305,5 +307,9 @@ function withMode(result, mode) {
     error: result.error ?? null,
     status: result.status,
     mode,
+    checkoutBinding:
+      mode === 'account' && isCheckoutBindingValue(checkoutBinding)
+        ? checkoutBinding
+        : null,
   }
 }
