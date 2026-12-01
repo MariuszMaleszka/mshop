@@ -1,3 +1,7 @@
+import {
+  VerifyAccountSessionCsrfError,
+  verifyAccountSessionCsrf,
+} from '../account-session/verify-account-session-csrf.js'
 import { requireAuth } from '../auth/require-auth.js'
 import { HttpError } from '../http/errors.js'
 import { validateRequest } from '../http/validate-request.js'
@@ -12,6 +16,7 @@ import { IDEMPOTENCY_KEY_PATTERN, checkoutBodySchema } from './validation.js'
 import { createP24Client } from '../p24/client.js'
 
 const P24_EMAIL_MAX = 50
+const ACCOUNT_SESSION_HASH_HEADER = 'x-mshop-account-session-hash'
 
 export function registerCheckoutRoutes(
   app,
@@ -19,6 +24,7 @@ export function registerCheckoutRoutes(
     database,
     p24 = null,
     createP24Client: createClient = createP24Client,
+    verifySessionCsrf = verifyAccountSessionCsrf,
   } = {},
 ) {
   app.post(
@@ -28,6 +34,8 @@ export function registerCheckoutRoutes(
     selectCheckoutAccess,
     async (req, res) => {
       try {
+        await requireAccountCheckoutCsrf(req, { database, verifySessionCsrf })
+
         const body = req.validated.body
 
         if (
@@ -133,6 +141,50 @@ function requireIdempotencyKey(req, _res, next) {
 
   req.checkoutIdempotencyKey = String(values[0])
   next()
+}
+
+async function requireAccountCheckoutCsrf(req, options) {
+  if (!req.auth?.userId) {
+    return
+  }
+
+  await assertAccountCheckoutCsrf(req, options)
+}
+
+async function assertAccountCheckoutCsrf(req, { database, verifySessionCsrf }) {
+  let verified
+
+  try {
+    verified = await verifySessionCsrf({
+      database,
+      userId: req.auth.userId,
+      sessionHash: req.get(ACCOUNT_SESSION_HASH_HEADER),
+      csrfSecret: req.get('x-csrf-token'),
+    })
+  } catch (error) {
+    if (
+      error instanceof VerifyAccountSessionCsrfError &&
+      error.code === 'unavailable'
+    ) {
+      throw new HttpError({
+        status: 503,
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Service unavailable',
+        logMessage: 'checkout.csrf_unavailable',
+      })
+    }
+
+    throw error
+  }
+
+  if (!verified || verified.ok !== true) {
+    throw new HttpError({
+      status: 403,
+      code: 'FORBIDDEN',
+      message: 'Insufficient permissions',
+      logMessage: 'checkout.csrf_rejected',
+    })
+  }
 }
 
 function selectCheckoutAccess(req, res, next) {

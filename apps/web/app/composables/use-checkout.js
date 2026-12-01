@@ -1,4 +1,9 @@
-import { readCart } from './use-cart.js'
+import {
+  ensureAccountSessionCsrf,
+  requireAccountSessionCsrfForMutation,
+} from '../modules/account-login/ensure-session-csrf.js'
+import { placeAccountCheckoutFromBff } from '../modules/checkout/account-checkout-client.js'
+import { cartLoadMode, loadCart, readCart } from './use-cart.js'
 import { withGuestSession } from './use-guest-session.js'
 
 export const CHECKOUT_STORAGE_KEY = 'shop_checkout_attempt'
@@ -154,6 +159,22 @@ export function checkoutErrorMessage(code, status) {
     return 'Nie udało się połączyć ze sklepem. Możesz ponowić tę samą próbę. (NETWORK_ERROR)'
   }
 
+  if (code === 'INVALID_SESSION') {
+    return 'Sesja konta jest nieważna. Zaloguj się ponownie, aby złożyć zamówienie. (INVALID_SESSION)'
+  }
+
+  if (code === 'FORBIDDEN') {
+    return 'Brak uprawnień do złożenia zamówienia. (FORBIDDEN)'
+  }
+
+  if (code === 'RATE_LIMITED') {
+    return 'Zbyt wiele prób. Spróbuj ponownie za chwilę. (RATE_LIMITED)'
+  }
+
+  if (code === 'SESSION_PENDING' || code === 'SERVICE_UNAVAILABLE') {
+    return `Sklep jest chwilowo niedostępny. (${code})`
+  }
+
   if (
     code === 'SELLER_TAX_STATUS_UNKNOWN' ||
     code === 'VAT_POLICY_NOT_CONFIRMED'
@@ -186,12 +207,17 @@ export function checkoutErrorMessage(code, status) {
 
 export async function submitCheckout({
   request,
-  loadCart,
+  loadCart: loadCartFn,
   storage,
   form,
   gate,
+  origin,
   createKey = createIdempotencyKey,
-}) {
+  ensureCsrf = ensureAccountSessionCsrf,
+  placeAccountCheckout = placeAccountCheckoutFromBff,
+  fetch: fetchImpl,
+  timeoutMs,
+} = {}) {
   if (gate.current) {
     return { ok: false, code: 'CHECKOUT_IN_PROGRESS' }
   }
@@ -205,10 +231,20 @@ export async function submitCheckout({
       return { ok: false, code: 'FORM_INVALID', fields: validation.fields }
     }
 
-    const loaded = await loadCart()
+    const loaded = await loadCartFn()
 
     if (loaded.error) {
       return { ok: false, code: loaded.error.code, status: loaded.status }
+    }
+
+    const mode = cartLoadMode(loaded)
+
+    if (mode === 'unavailable') {
+      return {
+        ok: false,
+        code: loaded.error?.code ?? 'SERVICE_UNAVAILABLE',
+        status: loaded.status ?? 503,
+      }
     }
 
     const cart = readCart(loaded)
@@ -234,6 +270,20 @@ export async function submitCheckout({
       writeAttempt(storage, { key, payload })
     }
 
+    if (mode === 'account') {
+      return await submitAccountCheckout({
+        origin,
+        key,
+        payload,
+        storage,
+        ensureCsrf,
+        placeAccountCheckout,
+        fetchImpl,
+        timeoutMs,
+      })
+    }
+
+    // Guest path only when loader resolved guest (no_account_session).
     const result = await withGuestSession(request, () =>
       request('/checkout', {
         method: 'POST',
@@ -242,20 +292,7 @@ export async function submitCheckout({
       }),
     )
 
-    if (!result.error && result.data?.data?.id) {
-      clearCheckoutAttempt(storage)
-      return { ok: true, orderId: result.data.data.id }
-    }
-
-    if (result.error?.code === 'CART_CONVERTED') {
-      writeAttempt(storage, { key, payload, blocked: 'CART_CONVERTED' })
-    }
-
-    return {
-      ok: false,
-      code: result.error?.code ?? 'REQUEST_FAILED',
-      status: result.status,
-    }
+    return mapCheckoutResult(result, { key, payload, storage })
   } finally {
     gate.current = false
   }
@@ -263,24 +300,128 @@ export async function submitCheckout({
 
 export function useCheckout() {
   const api = useApi()
+  const origin = useRequestURL().origin
   const gate = { current: false }
 
   return {
+    load() {
+      return loadCart(api.request, { origin })
+    },
     submit(form) {
       return submitCheckout({
         request: api.request,
         loadCart() {
-          return withGuestSession(api.request, () => api.request('/cart'))
+          return loadCart(api.request, { origin })
         },
         storage: sessionStorage,
         form,
         gate,
+        origin,
       })
     },
     beginNewAttempt() {
       clearCheckoutAttempt(sessionStorage)
     },
   }
+}
+
+async function submitAccountCheckout({
+  origin,
+  key,
+  payload,
+  storage,
+  ensureCsrf,
+  placeAccountCheckout,
+  fetchImpl,
+  timeoutMs,
+}) {
+  if (typeof origin !== 'string' || origin.length === 0) {
+    return { ok: false, code: 'SERVICE_UNAVAILABLE', status: 503 }
+  }
+
+  let ensured
+
+  try {
+    ensured = await ensureCsrf(
+      { origin },
+      {
+        fetch: fetchImpl,
+      },
+    )
+  } catch {
+    return { ok: false, code: 'SERVICE_UNAVAILABLE', status: 503 }
+  }
+
+  if (!ensured || ensured.ok !== true) {
+    return {
+      ok: false,
+      code: statusToCheckoutCode(ensured?.status),
+      status: Number.isInteger(ensured?.status) ? ensured.status : 503,
+    }
+  }
+
+  let csrf
+
+  try {
+    csrf = requireAccountSessionCsrfForMutation()
+  } catch {
+    return { ok: false, code: 'FORBIDDEN', status: 403 }
+  }
+
+  if (!csrf || csrf.ok !== true || typeof csrf.csrfSecret !== 'string') {
+    return { ok: false, code: 'FORBIDDEN', status: 403 }
+  }
+
+  const placed = await placeAccountCheckout(origin, {
+    body: payload,
+    csrfSecret: csrf.csrfSecret,
+    idempotencyKey: key,
+    fetch: fetchImpl,
+    timeoutMs,
+  })
+
+  if (!placed || placed.mode === 'unavailable' || !placed.result) {
+    return {
+      ok: false,
+      code: placed?.result?.error?.code ?? 'SERVICE_UNAVAILABLE',
+      status: placed?.result?.status ?? 503,
+    }
+  }
+
+  return mapCheckoutResult(placed.result, { key, payload, storage })
+}
+
+function mapCheckoutResult(result, { key, payload, storage }) {
+  if (!result.error && result.data?.data?.id) {
+    clearCheckoutAttempt(storage)
+    return { ok: true, orderId: result.data.data.id }
+  }
+
+  if (result.error?.code === 'CART_CONVERTED') {
+    writeAttempt(storage, { key, payload, blocked: 'CART_CONVERTED' })
+  }
+
+  return {
+    ok: false,
+    code: result.error?.code ?? 'REQUEST_FAILED',
+    status: result.status,
+  }
+}
+
+function statusToCheckoutCode(status) {
+  if (status === 401) {
+    return 'INVALID_SESSION'
+  }
+
+  if (status === 403) {
+    return 'FORBIDDEN'
+  }
+
+  if (status === 429) {
+    return 'RATE_LIMITED'
+  }
+
+  return 'SERVICE_UNAVAILABLE'
 }
 
 function writeAttempt(storage, attempt) {

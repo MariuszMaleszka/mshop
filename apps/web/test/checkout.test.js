@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { beforeEach, describe, it } from 'node:test'
 import {
+  clearAllCsrfMemory,
+  rememberSessionCsrf,
+} from '../app/modules/account-login/csrf-memory.js'
+import { resetAccountSessionCsrfEnsureForTests } from '../app/modules/account-login/ensure-session-csrf.js'
+import {
   checkoutErrorMessage,
   clearCheckoutAttempt,
   submitCheckout,
@@ -11,6 +16,8 @@ import {
   orderErrorMessage,
 } from '../app/composables/use-order.js'
 import { resetGuestSession } from '../app/composables/use-guest-session.js'
+
+const sessionCsrfSecret = 'A'.repeat(43)
 
 const address = {
   street: 'Lipowa',
@@ -68,8 +75,8 @@ function memoryStorage() {
   }
 }
 
-function cartWithItem() {
-  return {
+function cartWithItem(mode) {
+  const result = {
     data: {
       data: {
         currency: 'PLN',
@@ -80,6 +87,33 @@ function cartWithItem() {
     },
     error: null,
     status: 200,
+  }
+
+  if (mode) {
+    result.mode = mode
+  }
+
+  return result
+}
+
+function emptyCart(mode) {
+  return {
+    data: {
+      data: { currency: 'PLN', total_amount: 0, items: [] },
+      meta: {},
+    },
+    error: null,
+    status: 200,
+    mode,
+  }
+}
+
+function unavailableCart(code = 'INVALID_SESSION', status = 401) {
+  return {
+    data: null,
+    error: { code, message: 'Authentication required' },
+    status,
+    mode: 'unavailable',
   }
 }
 
@@ -382,6 +416,305 @@ describe('cash checkout', () => {
     assert.equal(converted.code, 'CART_CONVERTED')
     assert.equal(blocked.code, 'CART_CONVERTED')
     assert.deepEqual(blockedCalls, [])
+  })
+})
+
+describe('account-aware checkout routing', () => {
+  beforeEach(() => {
+    resetGuestSession()
+    clearAllCsrfMemory()
+    resetAccountSessionCsrfEnsureForTests()
+  })
+
+  it('posts account checkout through the BFF with csrf and idempotency key', async () => {
+    rememberSessionCsrf(sessionCsrfSecret)
+    const places = []
+    const guestCalls = []
+    const result = await submitCheckout({
+      request(path) {
+        guestCalls.push(path)
+        return sessionOk()
+      },
+      loadCart: async () => cartWithItem('account'),
+      storage: memoryStorage(),
+      form: individualForm(),
+      gate: { current: false },
+      origin: 'https://shop.example',
+      createKey: () => 'account-key',
+      async ensureCsrf() {
+        return { ok: true, status: 200, reused: true }
+      },
+      async placeAccountCheckout(origin, options) {
+        places.push({ origin, options })
+        return {
+          mode: 'account',
+          result: {
+            data: {
+              data: { id: '11111111-1111-4111-8111-111111111111' },
+              meta: {},
+            },
+            error: null,
+            status: 201,
+          },
+        }
+      },
+    })
+
+    assert.equal(result.ok, true)
+    assert.equal(result.orderId, '11111111-1111-4111-8111-111111111111')
+    assert.equal(places.length, 1)
+    assert.equal(places[0].origin, 'https://shop.example')
+    assert.equal(places[0].options.csrfSecret, sessionCsrfSecret)
+    assert.equal(places[0].options.idempotencyKey, 'account-key')
+    assert.equal(places[0].options.body.paymentMethod, 'cash')
+    assert.deepEqual(guestCalls, [])
+  })
+
+  it('uses guest Express checkout only for no_account_session mode', async () => {
+    const checkouts = []
+    const result = await submitCheckout({
+      async request(path, options) {
+        if (path === '/session/guest') {
+          return sessionOk()
+        }
+        checkouts.push({
+          path,
+          key: options.headers['Idempotency-Key'],
+        })
+        return {
+          data: {
+            data: { id: '22222222-2222-4222-8222-222222222222' },
+            meta: {},
+          },
+          error: null,
+          status: 201,
+        }
+      },
+      loadCart: async () => cartWithItem('guest'),
+      storage: memoryStorage(),
+      form: individualForm(),
+      gate: { current: false },
+      origin: 'https://shop.example',
+      createKey: () => 'guest-key',
+      async placeAccountCheckout() {
+        throw new Error('account checkout must not run')
+      },
+    })
+
+    assert.equal(result.ok, true)
+    assert.equal(checkouts.length, 1)
+    assert.equal(checkouts[0].path, '/checkout')
+    assert.equal(checkouts[0].key, 'guest-key')
+  })
+
+  it('does not guest-checkout after invalid_session or unavailable loads', async () => {
+    for (const loaded of [
+      unavailableCart('INVALID_SESSION', 401),
+      unavailableCart('FORBIDDEN', 403),
+      unavailableCart('RATE_LIMITED', 429),
+      unavailableCart('SERVICE_UNAVAILABLE', 503),
+    ]) {
+      const guestCalls = []
+      const places = []
+      const result = await submitCheckout({
+        request(path) {
+          guestCalls.push(path)
+          return sessionOk()
+        },
+        loadCart: async () => loaded,
+        storage: memoryStorage(),
+        form: individualForm(),
+        gate: { current: false },
+        origin: 'https://shop.example',
+        createKey: () => 'blocked-key',
+        async placeAccountCheckout() {
+          places.push(true)
+          return { mode: 'unavailable', result: loaded }
+        },
+      })
+
+      assert.equal(result.ok, false)
+      assert.equal(result.code, loaded.error.code)
+      assert.deepEqual(guestCalls, [])
+      assert.deepEqual(places, [])
+    }
+  })
+
+  it('does not guest-checkout when account CSRF is missing after ensure', async () => {
+    clearAllCsrfMemory()
+    const guestCalls = []
+    const places = []
+    const result = await submitCheckout({
+      request(path) {
+        guestCalls.push(path)
+        return sessionOk()
+      },
+      loadCart: async () => cartWithItem('account'),
+      storage: memoryStorage(),
+      form: individualForm(),
+      gate: { current: false },
+      origin: 'https://shop.example',
+      createKey: () => 'csrf-missing-key',
+      async ensureCsrf() {
+        return { ok: true, status: 200 }
+      },
+      async placeAccountCheckout() {
+        places.push(true)
+        return {
+          mode: 'account',
+          result: {
+            data: { data: { id: '1' }, meta: {} },
+            error: null,
+            status: 201,
+          },
+        }
+      },
+    })
+
+    assert.equal(result.ok, false)
+    assert.equal(result.code, 'FORBIDDEN')
+    assert.deepEqual(guestCalls, [])
+    assert.deepEqual(places, [])
+  })
+
+  it('keeps the same idempotency key after account transport failure', async () => {
+    rememberSessionCsrf(sessionCsrfSecret)
+    const storage = memoryStorage()
+    const keys = []
+    const input = {
+      request() {
+        return sessionOk()
+      },
+      loadCart: async () => cartWithItem('account'),
+      storage,
+      form: individualForm(),
+      gate: { current: false },
+      origin: 'https://shop.example',
+      createKey: () => 'account-retry-key',
+      async ensureCsrf() {
+        return { ok: true, status: 200, reused: true }
+      },
+      async placeAccountCheckout(_origin, options) {
+        keys.push(options.idempotencyKey)
+        return {
+          mode: 'unavailable',
+          result: {
+            data: null,
+            error: { code: 'NETWORK_ERROR', message: 'Network request failed' },
+            status: 0,
+          },
+        }
+      },
+    }
+
+    const first = await submitCheckout(input)
+    const second = await submitCheckout(input)
+
+    assert.equal(first.code, 'NETWORK_ERROR')
+    assert.equal(second.code, 'NETWORK_ERROR')
+    assert.deepEqual(keys, ['account-retry-key', 'account-retry-key'])
+    assert.equal(
+      JSON.parse(storage.getItem('shop_checkout_attempt')).key,
+      'account-retry-key',
+    )
+  })
+
+  it('treats empty account and guest carts as CART_EMPTY without posting', async () => {
+    for (const mode of ['account', 'guest']) {
+      const guestCalls = []
+      const places = []
+      const result = await submitCheckout({
+        request(path) {
+          guestCalls.push(path)
+          return sessionOk()
+        },
+        loadCart: async () => emptyCart(mode),
+        storage: memoryStorage(),
+        form: individualForm(),
+        gate: { current: false },
+        origin: 'https://shop.example',
+        createKey: () => 'empty-key',
+        async placeAccountCheckout() {
+          places.push(true)
+          return { mode: 'unavailable', result: { status: 503 } }
+        },
+      })
+
+      assert.equal(result.code, 'CART_EMPTY')
+      assert.deepEqual(guestCalls, [])
+      assert.deepEqual(places, [])
+    }
+  })
+
+  it('posts account checkout after a mocked login merge using account cart data', async () => {
+    rememberSessionCsrf(sessionCsrfSecret)
+    const places = []
+    const accountCart = {
+      data: {
+        data: {
+          currency: 'PLN',
+          total_amount: 25800,
+          items: [
+            { id: 'merged-item', product_id: 'p1', quantity: 2 },
+            { id: 'account-only', product_id: 'p2', quantity: 1 },
+          ],
+        },
+        meta: {},
+      },
+      error: null,
+      status: 200,
+      mode: 'account',
+    }
+    const result = await submitCheckout({
+      request() {
+        throw new Error('guest Express must not run')
+      },
+      loadCart: async () => accountCart,
+      storage: memoryStorage(),
+      form: individualForm(),
+      gate: { current: false },
+      origin: 'https://shop.example',
+      createKey: () => 'merged-key',
+      async ensureCsrf() {
+        return { ok: true, status: 200, reused: true }
+      },
+      async placeAccountCheckout(_origin, options) {
+        places.push(options)
+        return {
+          mode: 'account',
+          result: {
+            data: {
+              data: { id: '33333333-3333-4333-8333-333333333333' },
+              meta: {},
+            },
+            error: null,
+            status: 201,
+          },
+        }
+      },
+    })
+
+    assert.equal(result.ok, true)
+    assert.equal(places.length, 1)
+    assert.equal(places[0].idempotencyKey, 'merged-key')
+    assert.equal(places[0].body.email, 'anna@example.com')
+  })
+
+  it('describes account session and unavailable errors for the UI', () => {
+    assert.match(
+      checkoutErrorMessage('INVALID_SESSION', 401),
+      /INVALID_SESSION/,
+    )
+    assert.match(checkoutErrorMessage('FORBIDDEN', 403), /FORBIDDEN/)
+    assert.match(checkoutErrorMessage('RATE_LIMITED', 429), /RATE_LIMITED/)
+    assert.match(
+      checkoutErrorMessage('SESSION_PENDING', 503),
+      /SESSION_PENDING/,
+    )
+    assert.match(
+      checkoutErrorMessage('SERVICE_UNAVAILABLE', 503),
+      /SERVICE_UNAVAILABLE/,
+    )
   })
 })
 

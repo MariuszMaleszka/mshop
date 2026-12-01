@@ -1,16 +1,14 @@
 <script setup>
 import { onMounted, ref } from 'vue'
-import { readCart } from '../composables/use-cart.js'
+import { isCartUnavailable, readCart } from '../composables/use-cart.js'
 import {
   checkoutErrorMessage,
   useCheckout,
 } from '../composables/use-checkout.js'
-import { withGuestSession } from '../composables/use-guest-session.js'
 
 definePageMeta({ layout: 'shop' })
 
 const checkout = useCheckout()
-const api = useApi()
 const form = ref({
   email: '',
   customerType: 'individual',
@@ -33,16 +31,20 @@ const cartReady = ref(false)
 const submitting = ref(false)
 
 onMounted(async () => {
-  const result = await withGuestSession(api.request, () => api.request('/cart'))
+  const result = await checkout.load()
   const cart = readCart(result)
   cartReady.value = Boolean(cart && cart.items.length > 0)
 
-  if (!cartReady.value && !result.error) {
-    errorMessage.value = checkoutErrorMessage('CART_EMPTY', 409)
-  }
-
   if (result.error) {
     errorMessage.value = checkoutErrorMessage(result.error.code, result.status)
+    if (isCartUnavailable(result)) {
+      cartReady.value = false
+    }
+    return
+  }
+
+  if (!cartReady.value) {
+    errorMessage.value = checkoutErrorMessage('CART_EMPTY', 409)
   }
 })
 
