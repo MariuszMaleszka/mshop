@@ -1,6 +1,6 @@
 # Testy
 
-**Stan na:** 28 listopada 2026 (aktualizacja Stage 11 po Stage 10).
+**Stan na:** 1 grudnia 2026 (dopisek Stage 15C.5C — account checkout binding; wcześniejszy pomiar Stage 10/11 nadal poniżej).
 
 Ten plik opisuje to, co da się uruchomić z repozytorium. Nie nadaje statusu „przetestowane produkcyjnie”.
 
@@ -42,9 +42,24 @@ Traktuj te liczby jako wynik konkretnego lokalnego uruchomienia, nie jako trwał
 
 `node:test` woła funkcje i trasy z podstawionymi zależnościami. Część plików `*.integration.test.js` w `apps/api` łączy się z PostgreSQL na `127.0.0.1:54322` i używa blokady doradczej. Gdy baza nie działa, wynik zależy od danego pliku. Nie uruchamiaj `supabase db reset` ani `db push`, żeby te testy przeszły.
 
+Account checkout binding (web, `node:test`, poza pełnym `pnpm test` gdy potrzebny wąski przebieg):
+
+```bash
+pnpm --filter @shop/web exec node --test \
+  test/checkout-binding.test.js \
+  test/cart-account-bff.test.js \
+  test/checkout-account-bff.test.js \
+  test/client-checkout-binding.test.js \
+  test/account-cart-client.test.js \
+  test/account-checkout-client.test.js \
+  test/checkout.test.js
+```
+
+Audyt 15C.5C.6: **85 pass / 0 fail** na tym zestawie. Zakres: HMAC / sekret, emisja i weryfikacja BFF, klient, pin lifecycle (A→B, account↔guest, kolejność Idempotency-Key/POST).
+
 Pokryte obszary, bez listy każdego pliku:
 
-- katalog, koszyk gościa i konta, scalanie, checkout, kwoty, rezerwacje i ich wygaszanie;
+- katalog, koszyk gościa i konta, scalanie, checkout (w tym account checkout binding), kwoty, rezerwacje i ich wygaszanie;
 - webhook Przelewy24 i rekonsyliacja stanów nierozstrzygniętych w testach jednostkowych;
 - JWT, `requireAuth`, `requireAdmin`;
 - sesja gościa, CSRF challenge, logowanie wewnętrzne i klienta BFF, strona `/login` w Vitest;

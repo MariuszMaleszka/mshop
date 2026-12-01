@@ -1,6 +1,6 @@
 # PROJECT HANDOFF – mshop
 
-**Stan na:** 1 grudnia 2026 (Stage 15C.4V — handoff po commicie `4541e20`; zakres 15C.4L–T zatwierdzony)
+**Stan na:** 1 grudnia 2026 (Stage 15C.5C.7 — zamknięcie dokumentacyjne account checkout binding; audyt 15C.5C.6: **SAFE FOR MVP**)
 
 **Cel pliku:** bezpieczne wznowienie pracy po przerwie bez czytania historii rozmów.
 
@@ -8,20 +8,20 @@
 
 ## A. Stan projektu
 
-### Snapshot Git (na moment aktualizacji handoff — 15C.4V)
+### Snapshot Git (na moment aktualizacji handoff — 15C.5C.7)
 
 Stan **nie** jest gwarancją bezterminową; przed pracą sprawdź `git status` i `git log -1`.
 
-| Pole | Wartość na moment 15C.4V |
+| Pole | Wartość na moment 15C.5C.7 |
 | --- | --- |
 | Branch | `main` |
-| HEAD | `4541e20` |
-| Message | `Implement order loading and error handling enhancements` |
-| Zakres w commicie | ukończony 15C.4L–T (order GET, soft-fail notice, docs 15C.4N/R, Prettier 15C.4T) |
-| Working tree po commicie (15C.4U) | czysty |
-| vs `origin/main` (15C.4U) | zsynchronizowany (0 ahead / 0 behind) |
+| HEAD | `e989246` |
+| Message | `Enhance checkout process with binding validation and context management` |
+| Zakres w HEAD | account checkout binding (15C.5C.2–5C.5) + docs API; wcześniejszy `4541e20` = 15C.4L–T |
+| Working tree przed 15C.5C.7 | czysty |
+| vs `origin/main` | zsynchronizowany (0 ahead / 0 behind) |
 
-Historia: przed `4541e20` etapy 15C.4L–P/N/R leżały w lokalnym working tree; **aktualnie** są w historii Gita. Nie traktuj wcześniejszych wzmianek o „zaległym WT” jako statusu bieżącego.
+Historia: `4541e20` zamyka storefront account flow 15C.4L–T; `e989246` dodaje checkout binding (HMAC, pin kontekstu, weryfikacja BFF). Nie traktuj wcześniejszych wzmianek o „zaległym WT” albo otwartym race checkout A→B jako statusu bieżącego dla account binding.
 
 ### Opis
 
@@ -64,17 +64,22 @@ Express jest właścicielem logiki. Frontend nie zapisuje zamówień, płatnośc
   - account cart GET/mutacje przez Nuxt BFF; guest fallback tylko `no_account_session`;
   - account checkout przez Nuxt BFF (session CSRF + Idempotency-Key, bez auto-retry);
   - account order GET przez Nuxt BFF (Bearer tylko po stronie serwera).
-- Testy jednostkowe / route (Node / Vitest Nuxt): m.in. CSRF memory, merge BFF/client, merge notice handoff, account cart client, checkout BFF/client, order BFF/client; panel: `/admin/orders`, `/login`, layout session CSRF, sidebar logout, middleware `admin-session`; Vitest: `shop-home-page` (notice).
+- **Account checkout binding (15C.5C.1–15C.5C.6) — SAFE FOR MVP / CLOSED:**
+  - HMAC `meta.checkoutBinding` na account cart GET; weryfikacja `X-Mshop-Checkout-Binding` w checkout BFF przed Express;
+  - pin `pinnedCheckoutContext` w closure `useCheckout`; porównanie pinned/current przed attempt, Idempotency-Key i POST;
+  - Stage 15C.5C.5 naprawił lifecycle (świeży GET nie nadpisuje pinu); 15C.5C.6 audyt końcowy **SAFE FOR MVP** (85 pass / 0 fail na zestawie binding).
+- Testy jednostkowe / route (Node / Vitest Nuxt): m.in. CSRF memory, merge BFF/client, merge notice handoff, account cart client, checkout BFF/client/binding, order BFF/client; panel: `/admin/orders`, `/login`, layout session CSRF, sidebar logout, middleware `admin-session`; Vitest: `shop-home-page` (notice).
 
 ### Częściowe / niezrealizowane
 
 - **Wyścig logout × refresh** — podstawowe kolejności pokryte mock store (Stage 8); deferred: PostgreSQL, osobny `inspect` po race, E2E (sekcja 7 `AUTH-SESSION.md`).
 - **Frontendowe RBAC** — brak (rola tylko w Express `requireAdmin`; middleware panelu nie sprawdza roli).
-- **Race checkout UI ↔ submit** — zaakceptowane ograniczenie: pierwszy `loadCart` może pokazać koszyk konta; drugi przy submit może zwrócić `no_account_session` i wybrać guest checkout.
 - **Brak E2E** login → merge → cart → checkout → order oraz brak pełnych testów integracyjnych Express order z bazą w CI (część testów API order jest `skip` bez DB).
 - Produkcyjny checkout online — wyłączony.
 - Zwrot płatności, dokumenty sprzedaży, powiadomienia, dostawa, faktury, fiskalizacja — poza MVP albo decyzja.
 - Blokady checkoutu: `SELLER_TAX_STATUS_UNKNOWN`, `VAT_POLICY_NOT_CONFIRMED`; `stock_quantity = NULL` → `STOCK_UNKNOWN`.
+
+Account checkout binding **nie** jest już otwartym gapem race A→B / account↔guest między init a submit (zamknięty w 15C.5C). Świadomie poza MVP bindingu: multi-tab race **tej samej** sesji, brak guest binding, brak E2E całej strony `/checkout`, brak testu soft-nav z ponownym użyciem tej samej instancji composable (sukces kończy się `window.location.assign`).
 
 ## B. Aktualny stan uwierzytelniania
 
@@ -133,53 +138,53 @@ Wzorzec wspólny: Nuxt czyta cookie → `readAccountSession` / inspect → Beare
 | `POST /api/v1/cart/merge` | tak | session CSRF + Origin | n/d (wymaga sesji) |
 | Account cart GET | tak | nie | tylko `no_account_session` |
 | Account cart mutacje | tak | session CSRF + Origin + session hash | tylko `no_account_session` |
-| Account checkout POST | tak | session CSRF + Origin + session hash + Idempotency-Key | tylko gdy storefront rozstrzygnął `guest` |
+| Account checkout POST | tak | session CSRF + Origin + session hash + Idempotency-Key + checkout binding | tylko gdy pin i świeży GET są `guest` |
 | Account order GET | tak | nie | tylko `no_account_session` |
 | Admin orders | tak | GET bez CSRF | n/d |
 
-### Status etapów 15C.4F–15C.4V
+### Status etapów 15C.4F–15C.4V (zamknięte wcześniej)
 
 | Etap | Status |
 | --- | --- |
-| 15C.4F — rozdzielenie challenge / session CSRF | zaimplementowane; testy jednostkowe |
-| 15C.4G — Express CSRF na account checkout | zaimplementowane; testy API |
-| 15C.4H — Nuxt checkout BFF | zaimplementowane; testy BFF |
-| 15C.4I — audyt RO checkout | tylko dokument / werdykt |
-| 15C.4J — storefront account checkout | zaimplementowane; testy klienta |
-| 15C.4J.1 — weryfikacja RO 4J | tylko dokument / werdykt |
-| 15C.4K — audyt RO order GET | tylko dokument / werdykt |
-| 15C.4L — account order GET BFF + `use-order` | zaimplementowane; w `4541e20` |
-| 15C.4M — audyt pełnego przepływu | READ-ONLY; werdykt **PASS WITH GAPS** |
-| 15C.4N — synchronizacja dokumentacji (po 4M) | docs; w `4541e20` |
-| 15C.4O — audyt UX wyniku merge | READ-ONLY; rekomendacja notice |
-| 15C.4P — UX soft-fail merge (notice) | zaimplementowane; w `4541e20` |
-| 15C.4Q — audyt końcowy po 15C.4P | READ-ONLY; werdykt **PASS WITH GAPS** |
-| 15C.4R — synchronizacja dokumentacji (po 4P/Q) | docs; w `4541e20` |
-| 15C.4S — audyt kompletnego WT przed commitem | READ-ONLY; **READY WITH WARNINGS** (Prettier `index.vue`) |
-| 15C.4T — naprawa Prettier w `index.vue` | format only; w `4541e20` |
-| 15C.4U — post-commit verification | READ-ONLY; HEAD `4541e20`, czysty WT, sync z origin |
-| 15C.4V — aktualizacja handoff po commicie | ten etap (docs only) |
+| 15C.4F–15C.4T | jak wcześniej; funkcjonalność i docs w `4541e20` |
+| 15C.4U — post-commit verification | READ-ONLY; HEAD wtedy `4541e20` |
+| 15C.4V — handoff po `4541e20` | docs; zastąpiony niniejszą aktualizacją 15C.5C.7 |
 
-**Commit `4541e20`:** zatwierdza razem funkcjonalność i docs z zakresu **15C.4L–T** (oraz wcześniejsze docs 15C.4N/R w tym samym drzewie). Etapy **15C.4S**, **15C.4T** i **15C.4U** nie dodawały niezależnych funkcji produktowych — to audyt WT, formatowanie Prettier oraz weryfikacja po commicie.
+### Status etapów 15C.5C — account checkout binding
 
-**Zaimplementowane:** login → merge (+ notice) → account cart → account checkout → account order GET; dwa sloty CSRF; guest fallback tylko `no_account_session`.
+| Etap | Status |
+| --- | --- |
+| 15C.5C.1 — audyt fundamentu HMAC / sessionHash | READ-ONLY; **READY FOR IMPLEMENTATION** |
+| 15C.5C.2 — emisja `meta.checkoutBinding` (cart GET BFF) | zaimplementowane; w `e989246` |
+| 15C.5C.3 — weryfikacja bindingu (checkout POST BFF) | zaimplementowane; w `e989246` |
+| 15C.5C.4 — przekazanie bindingu przez klienta | zaimplementowane; w `e989246` |
+| 15C.5C.4R — audyt lifecycle | READ-ONLY; **BUG CONFIRMED** (nadpisanie pinu przy submit) |
+| 15C.5C.5 — pin i porównanie pinned/current | zaimplementowane; w `e989246` |
+| 15C.5C.6 — audyt końcowy | READ-ONLY; **SAFE FOR MVP**; testy binding **85 pass / 0 fail** |
+| 15C.5C.7 — zamknięcie dokumentacyjne | ten etap (docs only) |
 
-**Przetestowane jednostkowo / Vitest:** CSRF memory, merge BFF/client, merge notice handoff, login-page, shop-home notice, account cart/checkout/order clients i BFF; panel CSRF/logout/middleware.
+**Account checkout binding: SAFE FOR MVP / CLOSED.** Nie planować dalszej implementacji bindingu bez osobnej decyzji.
+
+**Zabezpieczenia (skrót):** HMAC binding z `sessionHash` + `NUXT_BFF_INTERNAL_SECRET`; pin w closure `useCheckout`; porównanie pinned/current przed attempt / Idempotency-Key / POST; ponowna weryfikacja w BFF przed Express; Origin, CSRF, Bearer i ownership Express bez zmian roli.
+
+**Zaimplementowane (storefront konta):** login → merge (+ notice) → account cart → account checkout (z bindingiem) → account order GET; dwa sloty CSRF; guest fallback tylko `no_account_session` (oraz guest checkout tylko przy zgodnym pinie guest).
+
+**Przetestowane jednostkowo / Vitest:** CSRF memory, merge BFF/client, merge notice handoff, login-page, shop-home notice, account cart/checkout/order clients i BFF, checkout binding helper + pin lifecycle; panel CSRF/logout/middleware.
 
 **Niezweryfikowane E2E / integracyjnie:** pełny przebieg login → merge → cart → checkout → order; Express order GET z prawdziwą bazą w CI (poza istniejącymi skipami).
 
-**Odłożone (wymagają osobnej decyzji):** utwardzenie race checkout UI↔submit; frontendowe RBAC; race logout×refresh na PostgreSQL; E2E runner.
+**Odłożone (wymagają osobnej decyzji):** frontendowe RBAC; race logout×refresh na PostgreSQL; E2E runner; multi-tab race tej samej sesji; guest checkout binding.
 
 ### Ograniczenia (nadal otwarte)
 
 - Middleware `admin-session` nie potwierdza roli admin i nie zastępuje `requireAdmin`.
 - Frontendowe RBAC — deferred.
 - Soft-fail merge UX — **zaimplementowany** (notice na `/`); nie jest już „cichy”.
-- Race checkout UI ↔ submit przy `no_account_session` na drugim GET — zaakceptowane ograniczenie (deferred hardening).
+- Account checkout binding A→B / account↔guest — **zamknięty** (15C.5C); nie mylić z multi-tab race tej samej sesji (poza MVP bindingu).
 - Brak E2E pełnego przepływu konta — deferred.
 - Brak pełnej integracji order GET z DB w CI — deferred.
 - Race logout × refresh na prawdziwym PostgreSQL, osobny `inspect` po race oraz E2E panelu — deferred (mock store jest).
-- Multi-tab: rotacja CSRF w jednej karcie unieważnia sekret w innych; brak synchronizacji między kartami.
+- Multi-tab: rotacja CSRF w jednej karcie unieważnia sekret w innych; brak synchronizacji między kartami; binding nie synchronizuje kart.
 - Best-effort revoke: nieudane unieważnienie Auth nie cofa lokalnego skasowania wiersza.
 - Produkcyjny proxy / `BFF_TRUSTED_PEERS` musi być jawnie ustawiony; pusta lista blokuje wewnętrzne wywołania.
 
@@ -247,32 +252,34 @@ Ostatnie lokalne liczby (Stage 10, 28 listopada 2026): Web Node **139 pass**; Nu
 - `apps/api/src/cart/routes.js`, `apps/api/src/checkout/routes.js`
 - `apps/web/app/pages/login.vue`, `checkout.vue`, `orders/[id].vue`, `apps/web/app/layouts/admin.vue`, `apps/web/app/components/admin/AdminSidebar.vue`
 - `apps/web/app/middleware/admin-session.js`, `apps/web/app/modules/account-login/` (`bff.js`, `ensure-session-csrf.js`, `csrf-memory.js`, `session-gate.js`)
-- `apps/web/app/modules/cart/` (`merge-after-login.js`, `merge-notice-handoff.js`, `account-cart-client.js`), `checkout/account-checkout-client.js`, `orders/account-order-client.js`
+- `apps/web/app/modules/cart/` (`merge-after-login.js`, `merge-notice-handoff.js`, `account-cart-client.js`), `checkout/account-checkout-client.js`, `checkout/checkout-binding.js`, `orders/account-order-client.js`
 - `apps/web/app/composables/use-cart.js`, `use-checkout.js`, `use-order.js`
-- `apps/web/server/utils/read-account-session.js`, `account-session-gate.js`, `account-logout.js`, `account-session-csrf.js`, `cart-merge-bff.js`, `cart-account-bff.js`, `cart-account-mutation-bff.js`, `checkout-account-bff.js`, `order-account-bff.js`, `admin-orders-bff.js`
+- `apps/web/server/utils/read-account-session.js`, `account-session-gate.js`, `account-logout.js`, `account-session-csrf.js`, `cart-merge-bff.js`, `cart-account-bff.js`, `cart-account-mutation-bff.js`, `checkout-account-bff.js`, `checkout-binding.js`, `order-account-bff.js`, `admin-orders-bff.js`
 - `apps/web/server/api/v1/auth/session.get.js`, `cart/merge.post.js`, `cart/index.get.js`, `checkout.post.js`, `orders/[id].get.js`
-- Testy: `apps/api/test/refresh-account-session.test.js`, `logout-account-session.test.js`, `rotate-account-session-csrf.test.js`, `apps/web/test/account-session-gate.test.js`, `session-gate-route.test.js`, `cart-merge-*.test.js`, `merge-notice-handoff.test.js`, `account-cart-client.test.js`, `account-checkout-*.test.js`, `account-order-*.test.js`, `apps/web/test/nuxt/login-page.test.js`, `shop-home-page.test.js`, `admin-*-*.test.js`
+- Testy: `apps/api/test/refresh-account-session.test.js`, `logout-account-session.test.js`, `rotate-account-session-csrf.test.js`, `apps/web/test/account-session-gate.test.js`, `session-gate-route.test.js`, `cart-merge-*.test.js`, `merge-notice-handoff.test.js`, `account-cart-client.test.js`, `account-checkout-*.test.js`, `checkout-binding.test.js`, `client-checkout-binding.test.js`, `checkout.test.js`, `account-order-*.test.js`, `apps/web/test/nuxt/login-page.test.js`, `shop-home-page.test.js`, `admin-*-*.test.js`
 
-### Punkt wznowienia (po 15C.4V)
+### Punkt wznowienia (po 15C.5C.7)
 
-**Następny krok:** READ-ONLY audit aktualnego handoff i **wybór kolejnego obszaru prac**.
+**Account checkout binding jest zamknięty (SAFE FOR MVP).** Nie rozpoczynaj kolejnego etapu bindingu ani refaktoryzacji tej ścieżki bez osobnej decyzji.
 
-Kolejny obszar **nie został jeszcze wybrany**. Nie rozpoczynaj utwardzania race checkout, race logout × refresh na PostgreSQL, E2E ani szerszego rozwoju MVP bez osobnego uzgodnienia. Storefront account flow (cart / merge / checkout / order + notice) na poziomie MVP jest zamknięty w `4541e20`; dalsze prace to decyzja produktowa / bezpieczeństwa, nie zaległy commit.
+**Następny krok:** wybór kolejnego obszaru prac po wznowieniu projektu (handoff RO + uzgodnienie z użytkownikiem). Kolejny obszar **nie został jeszcze wybrany**.
+
+Nie rozpoczynaj race logout × refresh na PostgreSQL, E2E, frontendowego RBAC, guest binding ani szerszego rozwoju MVP bez osobnego uzgodnienia. Storefront account flow (cart / merge / checkout + binding / order + notice) na poziomie MVP jest zamknięty (`4541e20` + `e989246`).
 
 ### Czego nie zmieniać bez ponownego audytu / zgody
 
 - `requireAuth` / `requireAdmin` i model Bearer.
 - Model pending / `refresh_generation` / absolute 12 h.
 - Polityka cookie logout (403 vs 5xx) i rotacja CSRF bez przedłużania idle.
-- Guest fallback wyłącznie przy `no_account_session` na ścieżkach account cart / checkout / order.
+- Guest fallback wyłącznie przy `no_account_session` na ścieżkach account cart / checkout / order; guest checkout tylko przy zgodnym pinie guest.
+- Semantyka checkout binding / pin kontekstu (HMAC, fail closed, brak guest binding) bez nowego zakresu.
 - Blokady `SELLER_TAX_STATUS_UNKNOWN`, `VAT_POLICY_NOT_CONFIRMED`, `STOCK_UNKNOWN`.
 - Produkcyjny P24, `shop_profile.seller_tax_status`, migracje bez zakresu.
 - Nie obchodzić rate limitów ani BFF peer/secret.
 
 ### Decyzje wymagające użytkownika
 
-- Jaki obszar prac wybrać po zamknięciu 15C.4L–T (handoff RO + wybór).
-- Czy i kiedy utwardzenie race checkout UI↔submit.
+- Jaki obszar prac wybrać po zamknięciu account checkout binding (15C.5C).
 - Czy i kiedy race na PostgreSQL / `inspect` po race oraz E2E (panel i/lub login → merge → cart → checkout → order).
 - Czy i kiedy frontendowe RBAC (poza obecnym middleware UX).
 - Hosting, proxy, `BFF_TRUSTED_PEERS`, produkcyjne sekrety.
