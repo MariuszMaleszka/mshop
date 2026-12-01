@@ -10,6 +10,11 @@ import {
   readSessionCsrf,
 } from '../../app/modules/account-login/csrf-memory.js'
 import { LOGIN_MESSAGES } from '../../app/modules/account-login/messages.js'
+import {
+  MERGE_FAILURE_NOTICE,
+  clearMergeFailureNoticeForTests,
+  takeMergeFailureNotice,
+} from '../../app/modules/cart/merge-notice-handoff.js'
 import { assertNoSecrets, settle, withSecrets } from './admin-page-harness.js'
 
 const CSRF_URL = 'http://localhost:3000/api/v1/auth/csrf'
@@ -58,6 +63,7 @@ describe('login page', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     clearAllCsrfMemory()
+    clearMergeFailureNoticeForTests()
     navigateToMock.mockClear()
     mergeMocks.mergeGuestCartAfterLogin.mockReset()
     mergeMocks.mergeGuestCartAfterLogin.mockImplementation((...args) =>
@@ -150,6 +156,7 @@ describe('login page', () => {
     expect(order).toEqual(['login', 'merge', 'navigate'])
     expect(readSessionCsrf()).toBe(NEXT_CSRF)
     expect(navigateToMock).toHaveBeenCalledWith('/')
+    expect(takeMergeFailureNotice()).toBeNull()
     expect(wrapper.text()).not.toContain(LOGIN_MESSAGES.invalidCredentials)
     expect(wrapper.html()).not.toContain('scalony')
     assertNoSecrets(wrapper)
@@ -214,6 +221,7 @@ describe('login page', () => {
 
     expect(pending.calls.at(-1).url).toBe(MERGE_URL)
     expect(navigateToMock).toHaveBeenCalledWith('/')
+    expect(takeMergeFailureNotice()).toBeNull()
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
   })
 
@@ -243,6 +251,7 @@ describe('login page', () => {
     ])
     expect(pending.calls.some((call) => call.url === LOGOUT_URL)).toBe(false)
     expect(navigateToMock).toHaveBeenCalledWith('/')
+    expect(takeMergeFailureNotice()).toBe(MERGE_FAILURE_NOTICE)
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     expect(readSessionCsrf()).toBe(NEXT_CSRF)
   })
@@ -269,6 +278,7 @@ describe('login page', () => {
     expect(pending.calls.map((call) => call.url)).toEqual([CSRF_URL, LOGIN_URL])
     expect(mergeMocks.mergeGuestCartAfterLogin).toHaveBeenCalledTimes(1)
     expect(navigateToMock).toHaveBeenCalledWith('/')
+    expect(takeMergeFailureNotice()).toBe(MERGE_FAILURE_NOTICE)
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
   })
 
@@ -294,6 +304,7 @@ describe('login page', () => {
     expect(pending.calls.some((call) => call.url === MERGE_URL)).toBe(false)
     expect(mergeMocks.mergeGuestCartAfterLogin).toHaveBeenCalledTimes(1)
     expect(navigateToMock).toHaveBeenCalledWith('/')
+    expect(takeMergeFailureNotice()).toBe(MERGE_FAILURE_NOTICE)
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
   })
 

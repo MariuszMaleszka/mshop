@@ -1,8 +1,8 @@
 # Sesja konta, BFF i ochrona logowania
 
-**Stan na:** 28 listopada 2026 (Stage 11).
+**Stan na:** 1 grudnia 2026 (Stage 15C.4R — synchronizacja dokumentacji po 15C.4O–P).
 
-Ten dokument jest jedyną szczegółową specyfikacją sesji. Tabele `account_sessions`, `login_challenges` i `auth_attempt_counters`, szyfrowanie AES-256-GCM oraz limiter PostgreSQL są w repozytorium. Działają bootstrap CSRF przed hasłem, strona `/login`, logowanie hasłem, zapis sesji, odczyt sesji z przedłużeniem bezczynności, odświeżenie access tokenu podczas inspect, rotacja CSRF sesji po reloadzie, wylogowanie (Express + Nuxt BFF + UI w panelu), odczyt zamówień administratora przez Nuxt BFF oraz Nuxt middleware `admin-session` na stronach panelu (ochrona nawigacyjna / UX). Middleware nie implementuje RBAC i nie zastępuje `requireAdmin`. Kontrakt `requireAuth` i `requireAdmin` zostaje. Checkout i Przelewy24 są poza zakresem.
+Ten dokument jest jedyną szczegółową specyfikacją sesji. Tabele `account_sessions`, `login_challenges` i `auth_attempt_counters`, szyfrowanie AES-256-GCM oraz limiter PostgreSQL są w repozytorium. Działają bootstrap CSRF przed hasłem, strona `/login`, logowanie hasłem, zapis sesji, odczyt sesji z przedłużeniem bezczynności, odświeżenie access tokenu podczas inspect, rotacja CSRF sesji po reloadzie, wylogowanie (Express + Nuxt BFF + UI w panelu), odczyt zamówień administratora przez Nuxt BFF oraz Nuxt middleware `admin-session` na stronach panelu (ochrona nawigacyjna / UX). Po stronie storefrontu sesja konta obsługuje też merge koszyka, account cart, account checkout i account order GET przez Nuxt BFF (szczegóły kontraktów: `docs/API.md`). Middleware nie implementuje RBAC i nie zastępuje `requireAdmin`. Kontrakt `requireAuth` i `requireAdmin` zostaje. Sandboxowy checkout online Przelewy24 pozostaje poza zakresem tego dokumentu sesji (patrz `API.md` / `P24_RECONCILIATION.md`).
 
 Supabase Auth zostaje źródłem tożsamości. Administrator nie dostaje osobnego konta. Rola jest czytana z `public.user_roles` przy każdym żądaniu Expressa. Przeglądarka nie zapisuje access tokenu ani refresh tokenu w `localStorage` ani `sessionStorage`. Proces Nuxt i proces Express nie trzymają sesji użytkowników w zmiennych globalnych.
 
@@ -10,11 +10,41 @@ Supabase Auth zostaje źródłem tożsamości. Administrator nie dostaje osobneg
 
 Express weryfikuje access token z nagłówka `Authorization: Bearer` przez JWKS. Przeglądarka loguje się przez stronę Nuxt `/login` (`apps/web/app/pages/login.vue`), która najpierw woła `POST /api/v1/auth/csrf`, a potem `POST /api/v1/auth/login` na własny host. Express przyjmuje hasło tylko z zaufanego Nuxt przez `POST /api/v1/internal/login`. Po sukcesie login zapisuje w PostgreSQL skrót SHA-256 sekretu CSRF sesji; jawny sekret wraca w JSON i trafia wyłącznie do pamięci modułu `apps/web/app/modules/account-login/csrf-memory.js`, poza szablonem Vue. Access token i refresh token nie wracają do HTML ani do `localStorage`.
 
-Po przeładowaniu strony pamięć modułu jest pusta. Layout panelu (`apps/web/app/layouts/admin.vue`) w `onMounted` (tylko klient, nie SSR) woła single-flight `ensureAccountSessionCsrf`, które przy braku sekretu wysyła `POST /api/v1/auth/session/csrf`. Nuxt BFF woła Express `POST /api/v1/internal/account-sessions/csrf/rotate`. Rotacja jest dozwolona wyłącznie dla sesji `ready` z ważnym idle i absolute; nie przedłuża `idle_expires_at`. Gdy sekret jest już w pamięci tej karty, ensure nie rotuje ponownie. Layout sklepu i strony publiczne tego bootstrapu nie wołają.
+### Pamięć CSRF: dwa niezależne sloty
 
-Wylogowanie: przycisk w `AdminSidebar` woła `submitAccountLogout` → `POST /api/v1/auth/logout` (Nuxt) → `POST /api/v1/internal/account-sessions/logout` (Express). Wymaga aktualnego `X-CSRF-Token`. Po sukcesie UI przekierowuje na `/login`. Błędy nie udają sukcesu i nie przekierowują.
+`csrf-memory.js` trzyma **dwa** sekrety w pamięci karty (nie w `localStorage` / `sessionStorage`):
 
-`useApi()` sam nie dokłada Bearer i nadal woła publiczne `apiBase` dla katalogu, koszyka, checkoutu, sesji gościa i odczytu zamówienia klienta. Lista i szczegóły w `/admin/orders` nie używają `useApi()`. Po `onMounted` wołają ten sam host Nuxt: `GET /api/v1/admin/orders` i `GET /api/v1/admin/orders/:id`. Serwer Nuxt czyta ciasteczko sesji przez `readAccountSession()`, woła `POST /api/v1/internal/account-sessions/inspect` i do Expressa wysyła jedno `GET` z `Authorization: Bearer` wziętym z wyniku inspect. Przeglądarka tego nagłówka nie wysyła. Inspect woła `inspectAndExtendAccountSession`: przy ważnym JWT przedłuża idle, a przy wygasłym `exp` uruchamia `refreshAccountSession` przed zwrotem tokenów. Brak sesji daje 401. Sesja bez wiersza `admin` daje 403 z Expressa. Limit odświeżeń daje 429 `rate_limited`. Nuxt nie sprawdza roli. Strony panelu mają middleware `admin-session` (sekcja 1a): przy braku albo nieważnej sesji przekierowuje na `/login`; przy awarii BFF / 503 nie udaje wylogowania. Middleware nie potwierdza roli `admin` — dane i operacje nadal chroni Express `requireAdmin`. SSR odczytu zamówień nadal renderuje stan ładowania, bo pobranie listy/szczegółów jest tylko w `onMounted`. Po sukcesie logowania strona przechodzi na `/` i nie wnioskuje roli z sesji.
+| Slot | Funkcje | Użycie |
+| --- | --- | --- |
+| Challenge (login) | `rememberLoginChallengeCsrf` / `readLoginChallengeCsrf` / `clearLoginChallengeCsrf` | Tylko bootstrap i submit logowania |
+| Session (po loginie) | `rememberSessionCsrf` / `readSessionCsrf` / `clearSessionCsrf` | Merge, mutacje koszyka konta, checkout konta, logout |
+
+Po udanym loginie klient czyści slot challenge i zapisuje session CSRF (`rememberSessionCsrf`). `onUnmounted` strony `/login` czyści **tylko** challenge — session CSRF zostaje. Mutacje konta **nie** mogą używać challenge CSRF; czytają wyłącznie slot session.
+
+### Reload i bootstrap session CSRF
+
+Po przeładowaniu strony pamięć modułu jest pusta — sekret session CSRF **nie** przetrwa odświeżenia. Layout panelu (`apps/web/app/layouts/admin.vue`) w `onMounted` (tylko klient, nie SSR) woła single-flight `ensureAccountSessionCsrf`, które przy braku sekretu wysyła `POST /api/v1/auth/session/csrf`. Nuxt BFF woła Express `POST /api/v1/internal/account-sessions/csrf/rotate`. Rotacja jest dozwolona wyłącznie dla sesji `ready` z ważnym idle i absolute; nie przedłuża `idle_expires_at`. Gdy sekret jest już w pamięci tej karty, ensure nie rotuje ponownie.
+
+**Layout sklepu i strony publiczne nie bootstrappują session CSRF przy ładowaniu.** Storefront odtwarza sekret dopiero gdy mutacja / checkout / merge potrzebuje CSRF: `ensureAccountSessionCsrf` (lub `requireAccountSessionCsrfForMutation` zaraz po loginie) wywołuje rotację i zapisuje nowy sekret w slocie session. Odczyty account cart / account order GET nie wymagają CSRF.
+
+Wylogowanie: przycisk w `AdminSidebar` woła `submitAccountLogout` → `POST /api/v1/auth/logout` (Nuxt) → `POST /api/v1/internal/account-sessions/logout` (Express). Wymaga aktualnego `X-CSRF-Token` ze slotu session. Po sukcesie UI przekierowuje na `/login`. Błędy nie udają sukcesu i nie przekierowują.
+
+### Storefront vs `useApi()`
+
+`useApi()` sam nie dokłada Bearer i nadal woła publiczne `apiBase` (Express) dla **ścieżek gościa**: katalog, sesja gościa, koszyk gościa, guest checkout, guest order GET. **Ścieżki konta w storefrontcie nie idą jako zwykły bezpośredni `useApi()` do Express z Bearer z przeglądarki.** Po zalogowaniu:
+
+- merge → Nuxt `POST /api/v1/cart/merge` (`mergeGuestCartAfterLogin`);
+- koszyk konta → Nuxt `GET/POST/PATCH/DELETE /api/v1/cart…` (`account-cart-client.js` / `use-cart.js`);
+- checkout konta → Nuxt `POST /api/v1/checkout` (`account-checkout-client.js` / `use-checkout.js`);
+- order GET konta → Nuxt `GET /api/v1/orders/:id` (`account-order-client.js` / `use-order.js`).
+
+Guest fallback na Express jest dozwolony wyłącznie przy BFF `401` `{ "code": "no_account_session" }`. Inne błędy sesji nie przełączają na gościa. Po sukcesie logowania `/login` woła merge, potem przechodzi na `/` i nie wnioskuje roli z sesji.
+
+### Notice po soft-fail merge (nie CSRF)
+
+Po merge klient może ustawić **jednorazowy** komunikat UX w osobnym module `apps/web/app/modules/cart/merge-notice-handoff.js`. To **nie** jest slot CSRF i **nie** jest częścią mechanizmu uwierzytelniania: osobna zmienna w pamięci karty, wyłącznie tekst notice, bez statusów HTTP, tokenów ani danych koszyka. Brak `localStorage` / `sessionStorage` / query string. `setMergeFailureNotice` / `applyMergeResultNotice` ustawiają notice przy `failed` albo `skipped` + `missing_csrf`; `processed` i zwykłe `skipped` go nie ustawiają. Strona `/` (`index.vue`) w `onMounted` woła `takeMergeFailureNotice()` (odczyt + kasowanie) i pokazuje tekst lokalnym `role="alert"`. Błąd obsługi notice nie cofa sesji ani nie blokuje nawigacji po udanym loginie.
+
+Lista i szczegóły w `/admin/orders` nie używają `useApi()`. Po `onMounted` wołają ten sam host Nuxt: `GET /api/v1/admin/orders` i `GET /api/v1/admin/orders/:id`. Serwer Nuxt czyta ciasteczko sesji przez `readAccountSession()`, woła `POST /api/v1/internal/account-sessions/inspect` i do Expressa wysyła jedno `GET` z `Authorization: Bearer` wziętym z wyniku inspect. Przeglądarka tego nagłówka nie wysyła. Inspect woła `inspectAndExtendAccountSession`: przy ważnym JWT przedłuża idle, a przy wygasłym `exp` uruchamia `refreshAccountSession` przed zwrotem tokenów. Brak sesji daje 401. Sesja bez wiersza `admin` daje 403 z Expressa. Limit odświeżeń daje 429 `rate_limited`. Nuxt nie sprawdza roli. Strony panelu mają middleware `admin-session` (sekcja 1a): przy braku albo nieważnej sesji przekierowuje na `/login`; przy awarii BFF / 503 nie udaje wylogowania. Middleware nie potwierdza roli `admin` — dane i operacje nadal chroni Express `requireAdmin`. SSR odczytu zamówień nadal renderuje stan ładowania, bo pobranie listy/szczegółów jest tylko w `onMounted`.
 
 Gość zostaje przy `shop_guest_session`. To nie jest sesja konta.
 
@@ -298,9 +328,9 @@ Odpowiedzi:
 
 Logowanie, wylogowanie i późniejsze operacje zmieniające dane wymagają ciasteczka sesji, zgodnego `X-CSRF-Token` i dokładnego `Origin`. Bez `Origin` wymagany jest `Referer` tego samego originu. Samo `SameSite=Lax` nie jest uznawane za kompletną ochronę. Odczyt panelu (lista i szczegóły zamówień) nie wymaga tokenu CSRF i nadal wymaga sesji oraz `requireAdmin` po stronie Expressa.
 
-Token CSRF sesji (skrót w `account_sessions`, jawna wartość w pamięci karty):
+Token CSRF sesji (skrót w `account_sessions`, jawna wartość w slocie session `csrf-memory.js`):
 
-- powstaje przy udanym logowaniu;
+- powstaje przy udanym logowaniu (oddzielony od challenge CSRF);
 - jest **rotowany** przez `POST /api/v1/auth/session/csrf` → Express `POST /api/v1/internal/account-sessions/csrf/rotate`, gdy karta nie ma sekretu (typowo po reloadzie);
 - przestaje obowiązywać po wylogowaniu (wiersz usunięty) albo po kolejnej rotacji.
 
@@ -309,11 +339,13 @@ Rotacja:
 - działa tylko gdy `refresh_state = 'ready'` oraz idle i absolute są w przyszłości;
 - aktualizuje wyłącznie `csrf_token_hash` i **nie** przedłuża `idle_expires_at`;
 - młody `pending` daje `session_pending` / 503; brak lub wygasła sesja → 401; limit → 429;
-- bootstrap klienta: `ensureAccountSessionCsrf` w layoucie `admin` (client-only, single-flight, bez auto-retry w pętli, reuse gdy sekret już jest).
+- klient: `ensureAccountSessionCsrf` — single-flight, bez auto-retry w pętli, reuse gdy sekret już jest;
+- **layout `admin`** woła ensure przy `onMounted` (client-only);
+- **storefront** nie woła ensure przy ładowaniu layoutu; ensure / require CSRF uruchamiają się przy merge, mutacjach koszyka konta i checkoutcie konta.
 
 ### Wiele kart i reload
 
-Pamięć CSRF jest per karta (moduł JS). Reload czy nowa karta nie dziedziczy sekretu z innej karty. Rotacja w jednej karcie zmienia hash w bazie, więc stary sekret w drugiej karcie przestaje przechodzić przy mutacjach (w tym logout) — typowo 403. Odczyty BFF bez CSRF nadal działają przy ważnym cookie. Nie ma synchronizacji sekretu między kartami.
+Pamięć CSRF (oba sloty) jest per karta (moduł JS). Reload czy nowa karta nie dziedziczy sekretu z innej karty. Rotacja w jednej karcie zmienia hash w bazie, więc stary sekret w drugiej karcie przestaje przechodzić przy mutacjach (w tym logout, merge, mutacje koszyka, checkout) — typowo 403. Odczyty BFF bez CSRF (account cart GET, account order GET, admin orders) nadal działają przy ważnym cookie. Nie ma synchronizacji sekretu między kartami.
 
 ## 14. CSP
 
@@ -333,7 +365,7 @@ Polityka pomiaru:
 - `img-src 'self'`
 - `connect-src 'self'` oraz origin z publicznego `apiBase`
 
-`connect-src` bez originu API zablokuje katalog, koszyk i checkout, bo `useApi()` woła Express z przeglądarki. W lokalnej konfiguracji ten origin to `http://localhost:3001`. Przeglądarka nie woła Supabase, więc jego adresu w `connect-src` nie ma.
+`connect-src` bez originu API zablokuje ścieżki gościa (katalog, koszyk gościa, guest checkout, guest order), bo `useApi()` woła Express z przeglądarki. Ścieżki konta idą na ten sam origin Nuxt (`/api/v1/...` BFF). W lokalnej konfiguracji origin Express to `http://localhost:3001`. Przeglądarka nie woła Supabase, więc jego adresu w `connect-src` nie ma.
 
 `img-src` nie potrzebuje dziś obcego hosta. Zdjęć produktów i kategorii w odpowiedzi katalogu ani w szablonach nie ma. Gdy pojawią się pliki Storage, dyrektywa ma dostać konkretny host, nie `https:`.
 

@@ -1,6 +1,6 @@
 # PROJECT HANDOFF – mshop
 
-**Stan na:** 28 listopada 2026 (Stage 11)
+**Stan na:** 1 grudnia 2026 (Stage 15C.4R — synchronizacja dokumentacji po 15C.4O–Q; soft-fail merge UX zaimplementowany)
 
 **Cel pliku:** bezpieczne wznowienie pracy po przerwie bez czytania historii rozmów.
 
@@ -10,7 +10,7 @@
 
 ### Opis
 
-Monorepo jednego sklepu internetowego (`mshop`): katalog, koszyk gościa i konta, scalanie koszyków w API, checkout gotówkowy i sandboxowy checkout online (Przelewy24), odczyt zamówień klienta i administratora, sesja konta z logowaniem, rotacją CSRF po reloadzie, odświeżeniem access tokenu, wylogowaniem oraz middleware nawigacyjnym panelu.
+Monorepo jednego sklepu internetowego (`mshop`): katalog, koszyk gościa i konta, scalanie koszyków (Express + Nuxt BFF + wywołanie po loginie), account-aware checkout gotówkowy i sandboxowy checkout online (Przelewy24), account-aware odczyt zamówienia klienta oraz odczyt zamówień administratora, sesja konta z logowaniem, dwoma slotami CSRF (challenge vs session), rotacją CSRF po reloadzie, odświeżeniem access tokenu, wylogowaniem oraz middleware nawigacyjnym panelu.
 
 ### Stos
 
@@ -28,8 +28,8 @@ Wymagane: Node.js `>=22.22.3`, pnpm `10.34.9`.
 
 ### Architektura
 
-- `apps/web` — UI i BFF Nuxt (CSRF challenge, login, session CSRF, logout, gate sesji, inspect sesji, admin orders, middleware `admin-session`).
-- `apps/api` — logika biznesowa, PostgreSQL (`pg`), JWT, role, płatności, logout i rotacja CSRF sesji.
+- `apps/web` — UI i BFF Nuxt (CSRF challenge, login, session CSRF, logout, gate sesji, inspect sesji, cart merge, account cart, account checkout, account order GET, admin orders, middleware `admin-session`).
+- `apps/api` — logika biznesowa, PostgreSQL (`pg`), JWT, role, płatności, logout i rotacja CSRF sesji, weryfikacja session CSRF na mutacjach konta / merge / checkout.
 - `packages/shared` — schematy Zod i stałe, bez logiki biznesowej.
 - `supabase/` — migracje SQL, seed, `config.toml`.
 
@@ -38,17 +38,26 @@ Express jest właścicielem logiki. Frontend nie zapisuje zamówień, płatnośc
 ### Ukończone obszary
 
 - Fundament monorepo, CI, health API.
-- Katalog publiczny, koszyk gościa i konta, `POST /api/v1/cart/merge` w API.
+- Katalog publiczny, koszyk gościa i konta w Express.
 - Checkout gotówkowy; sandboxowy checkout online P24; webhook `transaction/verify`; worker wygaszania rezerwacji online (15 min).
-- Odczyt zamówienia klienta; lista i szczegóły admin w Express + BFF Nuxt.
+- Odczyt zamówienia klienta w Express; lista i szczegóły admin w Express + BFF Nuxt.
 - Sesja konta: CSRF challenge, login, strona `/login`, inspect z przedłużeniem idle, odświeżenie access tokenu (Stage 3F.1 i 3F.2), **rotacja CSRF sesji** (BFF + layout admina), **logout** (Express + Nuxt BFF + UI w `AdminSidebar`), **middleware `admin-session`** (Stage 10) na stronach panelu.
-- Testy Nuxt: `/admin/orders`, `/admin/orders/:id`, `/login`, layout session CSRF, sidebar logout, middleware `admin-session`.
+- **Storefront account flow (15C.4F–15C.4P, audyty 15C.4M/Q):**
+  - dwa sloty CSRF w `csrf-memory.js` (challenge vs session);
+  - `POST /api/v1/cart/merge` Nuxt BFF + `mergeGuestCartAfterLogin` po loginie;
+  - UX soft-fail merge: jednorazowy notice na `/` (`merge-notice-handoff.js`) przy `failed` / `skipped`+`missing_csrf`;
+  - account cart GET/mutacje przez Nuxt BFF; guest fallback tylko `no_account_session`;
+  - account checkout przez Nuxt BFF (session CSRF + Idempotency-Key, bez auto-retry);
+  - account order GET przez Nuxt BFF (Bearer tylko po stronie serwera).
+- Testy jednostkowe / route (Node / Vitest Nuxt): m.in. CSRF memory, merge BFF/client, merge notice handoff, account cart client, checkout BFF/client, order BFF/client; panel: `/admin/orders`, `/login`, layout session CSRF, sidebar logout, middleware `admin-session`; Vitest: `shop-home-page` (notice).
 
 ### Częściowe / niezrealizowane
 
 - **Wyścig logout × refresh** — podstawowe kolejności pokryte mock store (Stage 8); deferred: PostgreSQL, osobny `inspect` po race, E2E (sekcja 7 `AUTH-SESSION.md`).
 - **Frontendowe RBAC** — brak (rola tylko w Express `requireAdmin`; middleware panelu nie sprawdza roli).
-- **`cart/merge` z Nuxt** — API jest; front nie woła.
+- **Race checkout UI ↔ submit** — zaakceptowane ograniczenie: pierwszy `loadCart` może pokazać koszyk konta; drugi przy submit może zwrócić `no_account_session` i wybrać guest checkout.
+- **Brak E2E** login → merge → cart → checkout → order oraz brak pełnych testów integracyjnych Express order z bazą w CI (część testów API order jest `skip` bez DB).
+- **Zaległe zmiany lokalne 15C.4L–P** — kod i docs mogą być w working tree bez commitów; przed wznowieniem sprawdź `git status` (nie traktuj samego handoffu jako dowodu commitu).
 - Produkcyjny checkout online — wyłączony.
 - Zwrot płatności, dokumenty sprzedaży, powiadomienia, dostawa, faktury, fiskalizacja — poza MVP albo decyzja.
 - Blokady checkoutu: `SELLER_TAX_STATUS_UNKNOWN`, `VAT_POLICY_NOT_CONFIRMED`; `stock_quantity = NULL` → `STOCK_UNKNOWN`.
@@ -59,19 +68,22 @@ Szczegóły: `docs/AUTH-SESSION.md`. Trasy: `docs/API.md`.
 
 ### Login
 
-1. Strona `/login` → `POST /api/v1/auth/csrf` (bootstrap challenge cookie + sekret CSRF w pamięci modułu `csrf-memory.js`).
-2. `POST /api/v1/auth/login` na hoście Nuxt z hasłem i `X-CSRF-Token`.
+1. Strona `/login` → `POST /api/v1/auth/csrf` (bootstrap challenge cookie + sekret **challenge** CSRF w slocie challenge `csrf-memory.js`).
+2. `POST /api/v1/auth/login` na hoście Nuxt z hasłem i `X-CSRF-Token` (challenge).
 3. Nuxt → Express `POST /api/v1/internal/login` (sekret BFF, peer, IP klienta).
-4. Po sukcesie: HttpOnly cookie sesji (`mshop_session` / `__Host-mshop_session`), tokeny tylko w PostgreSQL (AES-256-GCM), hash CSRF w DB, jawny sekret CSRF w pamięci karty.
-5. Brak access/refresh w `localStorage` / `sessionStorage` / HTML.
-6. Błędy: 401 hasło, 403 CSRF, 429 rate limit, 503 niedostępność — mapowane w UI bez sekretów.
+4. Po sukcesie: HttpOnly cookie sesji (`mshop_session` / `__Host-mshop_session`), tokeny tylko w PostgreSQL (AES-256-GCM), hash CSRF w DB, jawny **session** CSRF w slocie session; challenge CSRF jest czyszczony.
+5. Zaraz potem: `mergeGuestCartAfterLogin` → Nuxt `POST /api/v1/cart/merge` z session CSRF; zawsze `navigateTo('/')` (login udany niezależnie od merge).
+6. Soft-fail UX: `failed` lub `skipped`+`missing_csrf` → jednorazowy notice w `merge-notice-handoff.js`; `/` pokazuje stały komunikat PL bez statusów HTTP. `processed` / zwykłe `skipped` — bez notice.
+7. Brak access/refresh w `localStorage` / `sessionStorage` / HTML.
+8. Błędy logowania: 401 hasło, 403 CSRF, 429 rate limit, 503 niedostępność — mapowane w UI bez sekretów.
 
 ### CSRF sesji po zalogowaniu
 
+- Dwa niezależne sloty: challenge (tylko login) vs session (merge, mutacje koszyka, checkout, logout).
 - Po reloadzie sekret w pamięci znika. Layout `admin.vue` w `onMounted` (client-only) woła `ensureAccountSessionCsrf` → `POST /api/v1/auth/session/csrf` → Express rotate.
 - Rotacja tylko dla sesji `ready`; nie przedłuża idle. Single-flight i reuse sekretu w tej samej karcie.
-- Strony publiczne / layout sklepu nie bootstrappują session CSRF.
-- Odczyty panelu nie wymagają CSRF; mutacje (w tym logout) wymagają.
+- Strony publiczne / layout sklepu **nie** bootstrappują session CSRF przy loadzie; storefront odtwarza sekret przez `ensureAccountSessionCsrf` przy mutacji / checkout / gdy merge wymaga CSRF.
+- Odczyty (account cart GET, account order GET, panel) nie wymagają CSRF; mutacje wymagają session CSRF.
 
 ### Sesje i refresh
 
@@ -98,16 +110,56 @@ Szczegóły: `docs/AUTH-SESSION.md`. Trasy: `docs/API.md`.
 4. Polityka cookie Nuxt: 200 i 5xx/transport czyszczą cookie; **403 nie czyści**.
 5. Sukces UI → `navigateTo('/login')`. 403/503 → komunikat, bez fałszywego sukcesu.
 
-### BFF
+### BFF (konto w storefront + panel)
 
-Admin orders: Nuxt czyta cookie → inspect → Bearer do Express. Przeglądarka nie wysyła Bearer.
+Wzorzec wspólny: Nuxt czyta cookie → `readAccountSession` / inspect → Bearer **tylko** do Express. Przeglądarka nie wysyła Bearer.
 
-### Ograniczenia
+| Ścieżka | Nuxt | CSRF / Origin | Guest fallback |
+| --- | --- | --- | --- |
+| `POST /api/v1/cart/merge` | tak | session CSRF + Origin | n/d (wymaga sesji) |
+| Account cart GET | tak | nie | tylko `no_account_session` |
+| Account cart mutacje | tak | session CSRF + Origin + session hash | tylko `no_account_session` |
+| Account checkout POST | tak | session CSRF + Origin + session hash + Idempotency-Key | tylko gdy storefront rozstrzygnął `guest` |
+| Account order GET | tak | nie | tylko `no_account_session` |
+| Admin orders | tak | GET bez CSRF | n/d |
+
+### Status etapów 15C.4F–15C.4R
+
+| Etap | Status |
+| --- | --- |
+| 15C.4F — rozdzielenie challenge / session CSRF | zaimplementowane; testy jednostkowe |
+| 15C.4G — Express CSRF na account checkout | zaimplementowane; testy API |
+| 15C.4H — Nuxt checkout BFF | zaimplementowane; testy BFF |
+| 15C.4I — audyt RO checkout | tylko dokument / werdykt |
+| 15C.4J — storefront account checkout | zaimplementowane; testy klienta |
+| 15C.4J.1 — weryfikacja RO 4J | tylko dokument / werdykt |
+| 15C.4K — audyt RO order GET | tylko dokument / werdykt |
+| 15C.4L — account order GET BFF + `use-order` | zaimplementowane; testy BFF/client |
+| 15C.4M — audyt pełnego przepływu | READ-ONLY; werdykt **PASS WITH GAPS** |
+| 15C.4N — synchronizacja dokumentacji (po 4M) | docs only |
+| 15C.4O — audyt UX wyniku merge | READ-ONLY; rekomendacja notice |
+| 15C.4P — UX soft-fail merge (notice) | zaimplementowane; testy unit + Vitest |
+| 15C.4Q — audyt końcowy po 15C.4P | READ-ONLY; werdykt **PASS WITH GAPS** |
+| 15C.4R — synchronizacja dokumentacji (po 4P/Q) | ten etap (docs only) |
+
+**Zaimplementowane:** login → merge (+ notice) → account cart → account checkout → account order GET; dwa sloty CSRF; guest fallback tylko `no_account_session`.
+
+**Przetestowane jednostkowo / Vitest:** CSRF memory, merge BFF/client, merge notice handoff, login-page, shop-home notice, account cart/checkout/order clients i BFF; panel CSRF/logout/middleware.
+
+**Niezweryfikowane E2E / integracyjnie:** pełny przebieg login → merge → cart → checkout → order; Express order GET z prawdziwą bazą w CI (poza istniejącymi skipami).
+
+**Odłożone:** utwardzenie race checkout UI↔submit; frontendowe RBAC; race logout×refresh na PostgreSQL; E2E runner; commit zaległych zmian 15C.4L–P (gdy użytkownik zleci).
+
+### Ograniczenia (nadal otwarte)
 
 - Middleware `admin-session` nie potwierdza roli admin i nie zastępuje `requireAdmin`.
 - Frontendowe RBAC — deferred.
-- `cart/merge` z frontu — deferred.
-- Race logout × refresh na prawdziwym PostgreSQL, osobny `inspect` po race oraz E2E — deferred (mock store jest).
+- Soft-fail merge UX — **zaimplementowany** (notice na `/`); nie jest już „cichy”.
+- Race checkout UI ↔ submit przy `no_account_session` na drugim GET — zaakceptowane ograniczenie (deferred hardening).
+- Brak E2E pełnego przepływu konta — deferred.
+- Brak pełnej integracji order GET z DB w CI — deferred.
+- Zaległe lokalne zmiany 15C.4L–P mogą być niezacommitowane — sprawdź `git status` przed wznowieniem.
+- Race logout × refresh na prawdziwym PostgreSQL, osobny `inspect` po race oraz E2E panelu — deferred (mock store jest).
 - Multi-tab: rotacja CSRF w jednej karcie unieważnia sekret w innych; brak synchronizacji między kartami.
 - Best-effort revoke: nieudane unieważnienie Auth nie cofa lokalnego skasowania wiersza.
 - Produkcyjny proxy / `BFF_TRUSTED_PEERS` musi być jawnie ustawiony; pusta lista blokuje wewnętrzne wywołania.
@@ -156,7 +208,7 @@ Ostatnie lokalne liczby (Stage 10, 28 listopada 2026): Web Node **139 pass**; Nu
 - Ograniczone uprawnienia użytkownika DB zamiast uprzywilejowanego `pg`.
 - Nierozstrzygnięte kwestie podatkowe i dokumenty sprzedaży.
 - Produkcyjny checkout online wyłączony; stany P24 nierozstrzygnięte wymagają `docs/P24_RECONCILIATION.md`.
-- Brak E2E; race logout × refresh bez PostgreSQL / bez osobnego `inspect` po race; middleware panelu nie zastępuje `requireAdmin`.
+- Brak E2E (panel i pełny przepływ konta storefront); race logout × refresh bez PostgreSQL / bez osobnego `inspect` po race; middleware panelu nie zastępuje `requireAdmin`.
 - CSP nie jest egzekwowane (`nuxt.config.js` bez CSP).
 
 ## F. Jak wznowić pracę po przerwie
@@ -169,35 +221,41 @@ Ostatnie lokalne liczby (Stage 10, 28 listopada 2026): Web Node **139 pass**; Nu
 4. `docs/API.md`, `docs/TESTING.md`
 5. W razie potrzeby: `ARCHITECTURE.md`, `DATABASE.md`, `AGENTS.md`, `README.md`
 
-### Kod do przejrzenia przed zmianami sesji
+### Kod do przejrzenia przed zmianami sesji / storefront konta
 
-- `apps/api/src/account-session/` — zwłaszcza `inspect-and-extend-account-session.js`, `refresh-account-session.js`, `logout-account-session.js`, `rotate-account-session-csrf.js`, `repository.js`
+- `apps/api/src/account-session/` — zwłaszcza `inspect-and-extend-account-session.js`, `refresh-account-session.js`, `logout-account-session.js`, `rotate-account-session-csrf.js`, `verify-account-session-csrf.js`, `repository.js`
 - `apps/api/src/auth/supabase-refresh.js`, `supabase-password-auth.js`, `supabase-logout.js`
-- `apps/web/app/pages/login.vue`, `apps/web/app/layouts/admin.vue`, `apps/web/app/components/admin/AdminSidebar.vue`
+- `apps/api/src/cart/routes.js`, `apps/api/src/checkout/routes.js`
+- `apps/web/app/pages/login.vue`, `checkout.vue`, `orders/[id].vue`, `apps/web/app/layouts/admin.vue`, `apps/web/app/components/admin/AdminSidebar.vue`
 - `apps/web/app/middleware/admin-session.js`, `apps/web/app/modules/account-login/` (`bff.js`, `ensure-session-csrf.js`, `csrf-memory.js`, `session-gate.js`)
-- `apps/web/server/utils/read-account-session.js`, `account-session-gate.js`, `account-logout.js`, `account-session-csrf.js`, `admin-orders-bff.js`
-- `apps/web/server/api/v1/auth/session.get.js`
-- Testy: `apps/api/test/refresh-account-session.test.js`, `logout-account-session.test.js`, `rotate-account-session-csrf.test.js`, `apps/web/test/account-session-gate.test.js`, `session-gate-route.test.js`, `apps/web/test/nuxt/admin-*-*.test.js`
+- `apps/web/app/modules/cart/` (`merge-after-login.js`, `merge-notice-handoff.js`, `account-cart-client.js`), `checkout/account-checkout-client.js`, `orders/account-order-client.js`
+- `apps/web/app/composables/use-cart.js`, `use-checkout.js`, `use-order.js`
+- `apps/web/server/utils/read-account-session.js`, `account-session-gate.js`, `account-logout.js`, `account-session-csrf.js`, `cart-merge-bff.js`, `cart-account-bff.js`, `cart-account-mutation-bff.js`, `checkout-account-bff.js`, `order-account-bff.js`, `admin-orders-bff.js`
+- `apps/web/server/api/v1/auth/session.get.js`, `cart/merge.post.js`, `cart/index.get.js`, `checkout.post.js`, `orders/[id].get.js`
+- Testy: `apps/api/test/refresh-account-session.test.js`, `logout-account-session.test.js`, `rotate-account-session-csrf.test.js`, `apps/web/test/account-session-gate.test.js`, `session-gate-route.test.js`, `cart-merge-*.test.js`, `merge-notice-handoff.test.js`, `account-cart-client.test.js`, `account-checkout-*.test.js`, `account-order-*.test.js`, `apps/web/test/nuxt/login-page.test.js`, `shop-home-page.test.js`, `admin-*-*.test.js`
 
-### Pierwszy następny etap
+### Pierwszy następny etap (po akceptacji 15C.4R)
 
-1. Opcjonalnie: race logout × refresh na prawdziwym PostgreSQL i/lub osobny `inspect` po obu operacjach (sekcja 7 `AUTH-SESSION.md`).
-2. Ewentualnie E2E ścieżki login → panel → logout (gdy zespół doda runner).
-3. Decyzja o wywołaniu `cart/merge` z Nuxt (middleware UX panelu jest już zrobione; frontendowe RBAC nadal deferred).
+1. Decyzja o **commit** zaległych zmian 15C.4L–P (i docs 15C.4N/R) — tylko na wyraźną prośbę.
+2. Opcjonalnie: utwardzenie race checkout (jeden spójny tryb właściciela między UI a submit).
+3. Opcjonalnie: race logout × refresh na PostgreSQL / E2E (gdy zespół doda runner). Frontendowe RBAC nadal deferred.
 
 ### Czego nie zmieniać bez ponownego audytu / zgody
 
 - `requireAuth` / `requireAdmin` i model Bearer.
 - Model pending / `refresh_generation` / absolute 12 h.
 - Polityka cookie logout (403 vs 5xx) i rotacja CSRF bez przedłużania idle.
+- Guest fallback wyłącznie przy `no_account_session` na ścieżkach account cart / checkout / order.
 - Blokady `SELLER_TAX_STATUS_UNKNOWN`, `VAT_POLICY_NOT_CONFIRMED`, `STOCK_UNKNOWN`.
 - Produkcyjny P24, `shop_profile.seller_tax_status`, migracje bez zakresu.
 - Nie obchodzić rate limitów ani BFF peer/secret.
 
 ### Decyzje wymagające użytkownika
 
-- Czy i kiedy race na PostgreSQL / `inspect` po race oraz E2E.
-- Czy i kiedy `cart/merge` z frontu oraz ewentualne frontendowe RBAC (poza obecnym middleware UX).
+- Czy i kiedy commit zaległych zmian 15C.4L–P / docs.
+- Czy i kiedy utwardzenie race checkout UI↔submit.
+- Czy i kiedy race na PostgreSQL / `inspect` po race oraz E2E (panel i/lub login → merge → cart → checkout → order).
+- Czy i kiedy frontendowe RBAC (poza obecnym middleware UX).
 - Hosting, proxy, `BFF_TRUSTED_PEERS`, produkcyjne sekrety.
 - Potwierdzenie księgowe VAT i dokumentów sprzedaży.
 - Włączenie produkcyjnego checkoutu online (osobna zgoda).

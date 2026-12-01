@@ -8,6 +8,10 @@ import { clearLoginChallengeCsrf } from '../modules/account-login/csrf-memory.js
 import { validateLoginForm } from '../modules/account-login/form.js'
 import { LOGIN_MESSAGES } from '../modules/account-login/messages.js'
 import { mergeGuestCartAfterLogin } from '../modules/cart/merge-after-login.js'
+import {
+  applyMergeResultNotice,
+  setMergeFailureNotice,
+} from '../modules/cart/merge-notice-handoff.js'
 
 definePageMeta({ layout: 'shop' })
 
@@ -85,7 +89,27 @@ async function submitForm() {
   }
 
   password.value = ''
-  await mergeGuestCartAfterLogin(pageOrigin)
+
+  try {
+    const mergeResult = await mergeGuestCartAfterLogin(pageOrigin)
+
+    try {
+      applyMergeResultNotice(mergeResult)
+    } catch {
+      try {
+        setMergeFailureNotice()
+      } catch {
+        // Notice must never block navigation after a successful login.
+      }
+    }
+  } catch {
+    try {
+      setMergeFailureNotice()
+    } catch {
+      // Notice must never block navigation after a successful login.
+    }
+  }
+
   await navigateTo('/')
   submitting.value = false
 }

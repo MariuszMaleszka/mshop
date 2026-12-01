@@ -4,6 +4,7 @@ import { notifyShopCartChanged } from '../components/shop/cart-count.js'
 import { useCart } from '../composables/use-cart.js'
 import { readList, useCatalog } from '../composables/use-catalog.js'
 import { useGuestSession } from '../composables/use-guest-session.js'
+import { takeMergeFailureNotice } from '../modules/cart/merge-notice-handoff.js'
 import { formatAmount } from '../utils/money.js'
 
 definePageMeta({ layout: 'shop' })
@@ -19,6 +20,12 @@ const notice = ref('')
 const addingId = ref('')
 
 onMounted(async () => {
+  const mergeNotice = takeMergeFailureNotice()
+
+  if (mergeNotice) {
+    notice.value = mergeNotice
+  }
+
   session.ensure()
   const result = await catalog.load()
   loading.value = false
@@ -70,7 +77,7 @@ async function addProduct(product) {
     <p v-if="errorMessage">
       {{ errorMessage }}
     </p>
-    <p v-if="notice">
+    <p v-if="notice" role="alert">
       {{ notice }}
     </p>
     <p v-if="!loading && !errorMessage && products.length === 0">
