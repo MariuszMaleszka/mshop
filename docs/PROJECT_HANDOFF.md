@@ -1,12 +1,27 @@
 # PROJECT HANDOFF – mshop
 
-**Stan na:** 1 grudnia 2026 (Stage 15C.4R — synchronizacja dokumentacji po 15C.4O–Q; soft-fail merge UX zaimplementowany)
+**Stan na:** 1 grudnia 2026 (Stage 15C.4V — handoff po commicie `4541e20`; zakres 15C.4L–T zatwierdzony)
 
 **Cel pliku:** bezpieczne wznowienie pracy po przerwie bez czytania historii rozmów.
 
 > W razie rozbieżności najpierw sprawdź kod i właściwy dokument (`AUTH-SESSION.md`, `API.md`, `DATABASE.md`, `ROADMAP.md`). Ten plik nie jest nowszy niż repozytorium.
 
 ## A. Stan projektu
+
+### Snapshot Git (na moment aktualizacji handoff — 15C.4V)
+
+Stan **nie** jest gwarancją bezterminową; przed pracą sprawdź `git status` i `git log -1`.
+
+| Pole | Wartość na moment 15C.4V |
+| --- | --- |
+| Branch | `main` |
+| HEAD | `4541e20` |
+| Message | `Implement order loading and error handling enhancements` |
+| Zakres w commicie | ukończony 15C.4L–T (order GET, soft-fail notice, docs 15C.4N/R, Prettier 15C.4T) |
+| Working tree po commicie (15C.4U) | czysty |
+| vs `origin/main` (15C.4U) | zsynchronizowany (0 ahead / 0 behind) |
+
+Historia: przed `4541e20` etapy 15C.4L–P/N/R leżały w lokalnym working tree; **aktualnie** są w historii Gita. Nie traktuj wcześniejszych wzmianek o „zaległym WT” jako statusu bieżącego.
 
 ### Opis
 
@@ -57,7 +72,6 @@ Express jest właścicielem logiki. Frontend nie zapisuje zamówień, płatnośc
 - **Frontendowe RBAC** — brak (rola tylko w Express `requireAdmin`; middleware panelu nie sprawdza roli).
 - **Race checkout UI ↔ submit** — zaakceptowane ograniczenie: pierwszy `loadCart` może pokazać koszyk konta; drugi przy submit może zwrócić `no_account_session` i wybrać guest checkout.
 - **Brak E2E** login → merge → cart → checkout → order oraz brak pełnych testów integracyjnych Express order z bazą w CI (część testów API order jest `skip` bez DB).
-- **Zaległe zmiany lokalne 15C.4L–P** — kod i docs mogą być w working tree bez commitów; przed wznowieniem sprawdź `git status` (nie traktuj samego handoffu jako dowodu commitu).
 - Produkcyjny checkout online — wyłączony.
 - Zwrot płatności, dokumenty sprzedaży, powiadomienia, dostawa, faktury, fiskalizacja — poza MVP albo decyzja.
 - Blokady checkoutu: `SELLER_TAX_STATUS_UNKNOWN`, `VAT_POLICY_NOT_CONFIRMED`; `stock_quantity = NULL` → `STOCK_UNKNOWN`.
@@ -123,7 +137,7 @@ Wzorzec wspólny: Nuxt czyta cookie → `readAccountSession` / inspect → Beare
 | Account order GET | tak | nie | tylko `no_account_session` |
 | Admin orders | tak | GET bez CSRF | n/d |
 
-### Status etapów 15C.4F–15C.4R
+### Status etapów 15C.4F–15C.4V
 
 | Etap | Status |
 | --- | --- |
@@ -134,13 +148,19 @@ Wzorzec wspólny: Nuxt czyta cookie → `readAccountSession` / inspect → Beare
 | 15C.4J — storefront account checkout | zaimplementowane; testy klienta |
 | 15C.4J.1 — weryfikacja RO 4J | tylko dokument / werdykt |
 | 15C.4K — audyt RO order GET | tylko dokument / werdykt |
-| 15C.4L — account order GET BFF + `use-order` | zaimplementowane; testy BFF/client |
+| 15C.4L — account order GET BFF + `use-order` | zaimplementowane; w `4541e20` |
 | 15C.4M — audyt pełnego przepływu | READ-ONLY; werdykt **PASS WITH GAPS** |
-| 15C.4N — synchronizacja dokumentacji (po 4M) | docs only |
+| 15C.4N — synchronizacja dokumentacji (po 4M) | docs; w `4541e20` |
 | 15C.4O — audyt UX wyniku merge | READ-ONLY; rekomendacja notice |
-| 15C.4P — UX soft-fail merge (notice) | zaimplementowane; testy unit + Vitest |
+| 15C.4P — UX soft-fail merge (notice) | zaimplementowane; w `4541e20` |
 | 15C.4Q — audyt końcowy po 15C.4P | READ-ONLY; werdykt **PASS WITH GAPS** |
-| 15C.4R — synchronizacja dokumentacji (po 4P/Q) | ten etap (docs only) |
+| 15C.4R — synchronizacja dokumentacji (po 4P/Q) | docs; w `4541e20` |
+| 15C.4S — audyt kompletnego WT przed commitem | READ-ONLY; **READY WITH WARNINGS** (Prettier `index.vue`) |
+| 15C.4T — naprawa Prettier w `index.vue` | format only; w `4541e20` |
+| 15C.4U — post-commit verification | READ-ONLY; HEAD `4541e20`, czysty WT, sync z origin |
+| 15C.4V — aktualizacja handoff po commicie | ten etap (docs only) |
+
+**Commit `4541e20`:** zatwierdza razem funkcjonalność i docs z zakresu **15C.4L–T** (oraz wcześniejsze docs 15C.4N/R w tym samym drzewie). Etapy **15C.4S**, **15C.4T** i **15C.4U** nie dodawały niezależnych funkcji produktowych — to audyt WT, formatowanie Prettier oraz weryfikacja po commicie.
 
 **Zaimplementowane:** login → merge (+ notice) → account cart → account checkout → account order GET; dwa sloty CSRF; guest fallback tylko `no_account_session`.
 
@@ -148,7 +168,7 @@ Wzorzec wspólny: Nuxt czyta cookie → `readAccountSession` / inspect → Beare
 
 **Niezweryfikowane E2E / integracyjnie:** pełny przebieg login → merge → cart → checkout → order; Express order GET z prawdziwą bazą w CI (poza istniejącymi skipami).
 
-**Odłożone:** utwardzenie race checkout UI↔submit; frontendowe RBAC; race logout×refresh na PostgreSQL; E2E runner; commit zaległych zmian 15C.4L–P (gdy użytkownik zleci).
+**Odłożone (wymagają osobnej decyzji):** utwardzenie race checkout UI↔submit; frontendowe RBAC; race logout×refresh na PostgreSQL; E2E runner.
 
 ### Ograniczenia (nadal otwarte)
 
@@ -158,7 +178,6 @@ Wzorzec wspólny: Nuxt czyta cookie → `readAccountSession` / inspect → Beare
 - Race checkout UI ↔ submit przy `no_account_session` na drugim GET — zaakceptowane ograniczenie (deferred hardening).
 - Brak E2E pełnego przepływu konta — deferred.
 - Brak pełnej integracji order GET z DB w CI — deferred.
-- Zaległe lokalne zmiany 15C.4L–P mogą być niezacommitowane — sprawdź `git status` przed wznowieniem.
 - Race logout × refresh na prawdziwym PostgreSQL, osobny `inspect` po race oraz E2E panelu — deferred (mock store jest).
 - Multi-tab: rotacja CSRF w jednej karcie unieważnia sekret w innych; brak synchronizacji między kartami.
 - Best-effort revoke: nieudane unieważnienie Auth nie cofa lokalnego skasowania wiersza.
@@ -234,11 +253,11 @@ Ostatnie lokalne liczby (Stage 10, 28 listopada 2026): Web Node **139 pass**; Nu
 - `apps/web/server/api/v1/auth/session.get.js`, `cart/merge.post.js`, `cart/index.get.js`, `checkout.post.js`, `orders/[id].get.js`
 - Testy: `apps/api/test/refresh-account-session.test.js`, `logout-account-session.test.js`, `rotate-account-session-csrf.test.js`, `apps/web/test/account-session-gate.test.js`, `session-gate-route.test.js`, `cart-merge-*.test.js`, `merge-notice-handoff.test.js`, `account-cart-client.test.js`, `account-checkout-*.test.js`, `account-order-*.test.js`, `apps/web/test/nuxt/login-page.test.js`, `shop-home-page.test.js`, `admin-*-*.test.js`
 
-### Pierwszy następny etap (po akceptacji 15C.4R)
+### Punkt wznowienia (po 15C.4V)
 
-1. Decyzja o **commit** zaległych zmian 15C.4L–P (i docs 15C.4N/R) — tylko na wyraźną prośbę.
-2. Opcjonalnie: utwardzenie race checkout (jeden spójny tryb właściciela między UI a submit).
-3. Opcjonalnie: race logout × refresh na PostgreSQL / E2E (gdy zespół doda runner). Frontendowe RBAC nadal deferred.
+**Następny krok:** READ-ONLY audit aktualnego handoff i **wybór kolejnego obszaru prac**.
+
+Kolejny obszar **nie został jeszcze wybrany**. Nie rozpoczynaj utwardzania race checkout, race logout × refresh na PostgreSQL, E2E ani szerszego rozwoju MVP bez osobnego uzgodnienia. Storefront account flow (cart / merge / checkout / order + notice) na poziomie MVP jest zamknięty w `4541e20`; dalsze prace to decyzja produktowa / bezpieczeństwa, nie zaległy commit.
 
 ### Czego nie zmieniać bez ponownego audytu / zgody
 
@@ -252,7 +271,7 @@ Ostatnie lokalne liczby (Stage 10, 28 listopada 2026): Web Node **139 pass**; Nu
 
 ### Decyzje wymagające użytkownika
 
-- Czy i kiedy commit zaległych zmian 15C.4L–P / docs.
+- Jaki obszar prac wybrać po zamknięciu 15C.4L–T (handoff RO + wybór).
 - Czy i kiedy utwardzenie race checkout UI↔submit.
 - Czy i kiedy race na PostgreSQL / `inspect` po race oraz E2E (panel i/lub login → merge → cart → checkout → order).
 - Czy i kiedy frontendowe RBAC (poza obecnym middleware UX).
